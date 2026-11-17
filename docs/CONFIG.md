@@ -1,0 +1,244 @@
+# Конфигурация
+
+Три файла в каталоге `config/` и секреты в `.env` в корне проекта. Демон следит за файлами и применяет изменения автоматически: править можно и в веб-интерфейсе, и вручную в редакторе.
+
+## settings.yaml
+
+```yaml
+local_root: /mnt/hdd/backups
+tmp_dir: /mnt/hdd/backups/.tmp
+state_dir: /home/user/backups/state
+
+bandwidth_limit_mbit: 15
+max_parallel: 1
+max_delete: 200
+
+retry_minutes: 60
+max_attempts: 3
+stale_grace_hours: 12
+
+keep_defaults:
+  daily: 7
+  weekly: 4
+  monthly: 12
+
+s3_target:
+  endpoint: https://s3.example.com
+  bucket: my-backups
+  prefix: backups
+  region: ru-central-1
+  provider: Other
+  access_key_env: TARGET_S3_KEY
+  secret_key_env: TARGET_S3_SECRET
+
+web:
+  enabled: true
+  host: 127.0.0.1
+  port: 8787
+
+telegram:
+  token_env: TG_BOT_TOKEN
+  chat_id: "123456789"
+```
+
+| Поле | Значение |
+|---|---|
+| `local_root` | Корень локальных снимков на HDD. Обязательное |
+| `tmp_dir` | Временные архивы перед загрузкой в S3. По умолчанию `<local_root>/.tmp` |
+| `state_dir` | Состояние, логи и история конфигов. По умолчанию `state/` в проекте |
+| `bandwidth_limit_mbit` | Общий лимит сети в Мбит/с. Применяется к rsync, rclone и потоку дампа |
+| `max_parallel` | Сколько задач выполнять одновременно. Для одного канала — 1 |
+| `max_delete` | Защита от пустого источника: сколько файлов rclone может удалить за раз |
+| `retry_minutes` | Пауза перед повтором после ошибки |
+| `max_attempts` | Сколько попыток до уведомления |
+| `stale_grace_hours` | Запас к периоду расписания перед тревогой о пропуске |
+| `keep_defaults` | Сколько копий хранить, если в задаче не указан `keep` |
+| `s3_target` | Ваше холодное S3-хранилище. Без него сторона `s3` у задач запрещена |
+| `web` | Адрес панели. Слушает только localhost |
+| `telegram` | Необязательные уведомления |
+
+Пути можно писать с `~` или относительно каталога проекта.
+
+## clients.yaml
+
+```yaml
+clients:
+  site1-host:
+    type: ssh
+    host: site1.example.com
+    port: 22
+    user: u12345
+    ssh_key: ~/.ssh/backup_all
+
+  legacy-cloud:
+    type: s3
+    endpoint: https://s3.legacy.example.com
+    bucket: legacy-media
+    prefix: ""
+    region: ru-central-1
+    provider: Other
+    access_key_env: LEGACY_S3_KEY
+    secret_key_env: LEGACY_S3_SECRET
+```
+
+Клиент SSH используется задачами `files` и `mysql`. Клиент S3 — задачей `s3`.
+
+Ключи доступа и пароли не пишутся в YAML: только имена переменных окружения из `.env`.
+
+## tasks.yaml
+
+```yaml
+tasks:
+  - name: site1-files
+    type: files
+    client: site1-host
+    enabled: true
+    path: /home/u12345/site1
+    exclude:
+      - node_modules/
+      - cache/
+    local:
+      daily: {at: "03:30", keep: 7}
+    s3:
+      weekly: {at: "sun 06:00", keep: 4}
+
+  - name: site1-db
+    type: mysql
+    client: site1-host
+    mysql:
+      host: localhost
+      user: u12345_bkp
+      database: u12345_site1
+      password_env: SITE1_DB_PWD
+    local:
+      daily: {at: "03:00"}
+    s3:
+      weekly: {at: "sun 05:00", keep: 4}
+
+  - name: legacy-media
+    type: s3
+    client: legacy-cloud
+    local:
+      weekly: {at: "sat 01:00"}
+    s3:
+      weekly: {at: "sat 03:00"}
+```
+
+### Общие поля
+
+| Поле | Описание |
+|---|---|
+| `name` | Уникальное имя: латиница, цифры, `-` и `_`. Не меняется после создания |
+| `type` | `files`, `mysql` или `s3` |
+| `client` | Имя клиента из `clients.yaml` |
+| `enabled` | `false` отключает задачу, не удаляя её. По умолчанию `true` |
+| `local` | Расписания копий на HDD |
+| `s3` | Расписания загрузок в ваше S3 |
+
+### Расписания
+
+Внутри `local` и `s3` ключи — частоты: `daily`, `weekly`, `monthly`. Можно включить несколько.
+
+```yaml
+local:
+  daily: {at: "03:30", keep: 7}
+  weekly: {at: "sun 04:00", keep: 4}
+  monthly: {at: "1 05:00", keep: 12}
+```
+
+| Поле | Описание |
+|---|---|
+| `at` | Время запуска. Всегда в кавычках |
+| `keep` | Сколько копий этой частоты хранить. По умолчанию из `keep_defaults` |
+
+Формат `at`:
+
+| Частота | Пример | Смысл |
+|---|---|---|
+| `daily` | `"03:30"` | каждый день |
+| `weekly` | `"sun 04:00"` | по воскресеньям (`mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`) |
+| `monthly` | `"1 05:00"` | 1-го числа, дни 1–28 |
+
+### Типы задач
+
+**files** — каталог на сервере через `rsync` по SSH. `path` обязателен, `exclude` — список шаблонов.
+
+Забирается только изменённое. Новый снимок использует hardlink на неизменённые файлы предыдущего, поэтому место занимают только изменения.
+
+**mysql** — дамп одной базы через `mysqldump` по SSH.
+
+| Поле | Описание |
+|---|---|
+| `user` | Отдельный пользователь только на чтение |
+| `database` | Имя базы |
+| `password_env` | Имя переменной из `.env` |
+| `host` | По умолчанию `localhost`; база должна быть доступна на самом сервере |
+| `port` | Необязательный порт MySQL |
+
+Пароль передаётся на сервер через stdin и не попадает в аргументы команды, `ps` или файлы на сервере. Дамп сжимается на вашей машине, проверяется по маркеру `Dump completed`.
+
+**s3** — облачное хранилище клиента. Версий нет: `local` синхронизирует облако на HDD, `s3` синхронизирует локальное зеркало в ваше хранилище. `keep` для этого типа не применяется.
+
+### Ограничения
+
+- Сторона `s3` требует хотя бы одну частоту в `local`: копия в S3 собирается из последнего локального снимка.
+- Если в `settings.yaml` нет `s3_target`, задачи со стороной `s3` не пройдут проверку.
+- Имена задач уникальны. Клиенты, на которых ссылаются задачи, нельзя удалить.
+- Копия в S3 ждёт завершения локальной задачи того же имени. Если локальная задача исчерпала попытки, в S3 уйдёт последний удачный снимок.
+
+### Значение по умолчанию для keep
+
+```yaml
+keep_defaults:
+  daily: 7
+  weekly: 4
+  monthly: 12
+```
+
+`keep: 1` означает одну актуальную копию: новая перезаписывает старую после успешного завершения.
+
+## .env
+
+```
+SITE1_DB_PWD=пароль
+TARGET_S3_KEY=ключ
+TARGET_S3_SECRET=секрет
+LEGACY_S3_KEY=ключ
+LEGACY_S3_SECRET=секрет
+TG_BOT_TOKEN=токен
+```
+
+Файл должен быть `chmod 600`. В конфигах указываются только имена переменных.
+
+## Что где лежит
+
+Локально:
+
+```
+<local_root>/
+  site1-files/
+    daily/2026-11-17/          # файлы
+    weekly/2026-W46/
+  site1-db/
+    daily/2026-11-17/dump.sql.gz
+    weekly/2026-W46/dump.sql.gz
+  legacy-media/
+    mirror/                    # актуальная копия облака
+```
+
+В S3:
+
+```
+<bucket>/<prefix>/
+  site1-files/weekly/2026-W46.tar.gz
+  site1-db/weekly/2026-W46.sql.gz
+  legacy-media/mirror/...
+```
+
+Служебные данные: `state/state.json` (статусы и история запусков), `state/backup.log`, `state/config-history/` (последние 50 версий конфигов).
+
+## Восстановление
+
+- Файлы: `tar -xzf 2026-W46.tar.gz` или `rsync -a <снимок>/ <каталог>/` с HDD.
+- MySQL: `gunzip -c dump.sql.gz | mysql -u <user> -p <база>`.
+- Зеркало облака: `rclone copy <local_root>/legacy-media/mirror/ :s3:<bucket>`.

@@ -86,7 +86,7 @@ WHERE table_schema = 'u12345_site1' GROUP BY ENGINE;
 После заполнения `clients.yaml`, `tasks.yaml` и `.env` выполните:
 
 ```
-python -m backup check
+npm run backup -- check
 ```
 
 Команда проверит переменные окружения, SSH-подключение, наличие инструментов на сервере, подключение к MySQL и доступ к S3. Все строки должны быть `OK`.
@@ -94,7 +94,7 @@ python -m backup check
 Первый запуск лучше сделать вручную и с одной задачей:
 
 ```
-python -m backup run --task site1-files --side local
+npm run backup -- run --task site1-files --side local
 ```
 
-Потом можно запускать `python -m backup daemon`.
+Потом можно запускать `npm run backup -- daemon`.

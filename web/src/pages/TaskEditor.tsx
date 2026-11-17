@@ -1,0 +1,605 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, Save } from "lucide-react";
+import { toast } from "sonner";
+
+import { EmptyState, PageHeader, SectionLabel } from "@/components/PageHeader";
+import { ErrorList, Field } from "@/components/form";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input, Textarea } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { DEFAULT_AT, FREQS, type Freq } from "@shared/schedule";
+import type { Client, Issue, Task } from "@shared/schemas";
+import { ApiError, api, type SaveResult } from "@/lib/api";
+import { FREQ_LABEL, TYPE_LABEL, plural } from "@/lib/format";
+import { useClients, useSaveTasks, useSettings, useTasks } from "@/lib/queries";
+import { cn } from "@/lib/utils";
+
+const AT_HINT: Record<Freq, string> = {
+  daily: '"03:30"',
+  weekly: '"sun 04:00"',
+  monthly: '"1 05:00"',
+};
+
+function blankTask(clients: Record<string, Client>): Task {
+  const ssh = Object.entries(clients).find(([, client]) => client.type === "ssh")?.[0] ?? "";
+  return {
+    name: "",
+    type: "files",
+    client: ssh,
+    enabled: true,
+    path: "",
+    exclude: [],
+    local: { daily: { at: DEFAULT_AT.daily } },
+    s3: {},
+  };
+}
+
+function validateDraft(
+  draft: Task,
+  others: Task[],
+  clients: Record<string, Client>,
+  s3Available: boolean,
+): Issue[] {
+  const issues: Issue[] = [];
+  const push = (path: string, message: string) => issues.push({ path, message });
+
+  if (!draft.name.trim()) push("name", "укажите имя");
+  else if (!/^[A-Za-z0-9_-]+$/.test(draft.name))
+    push("name", "только латиница, цифры, - и _");
+  else if (others.some((task) => task.name === draft.name)) push("name", "имя повторяется");
+
+  const client = clients[draft.client];
+  if (!draft.client) push("client", "выберите клиента");
+  else if (!client) push("client", "клиент не найден в clients.yaml");
+  else if (draft.type === "s3" && client.type !== "s3")
+    push("client", "для облачного хранилища нужен клиент типа s3");
+  else if (draft.type !== "s3" && client.type !== "ssh")
+    push("client", "для файлов и MySQL нужен клиент типа ssh");
+
+  if (draft.type === "files" && !draft.path?.trim()) push("path", "укажите путь на сервере");
+  if (draft.type === "mysql") {
+    if (!draft.mysql?.user.trim()) push("mysql.user", "укажите пользователя");
+    if (!draft.mysql?.database.trim()) push("mysql.database", "укажите базу");
+    if (!draft.mysql?.password_env.trim()) push("mysql.password_env", "укажите имя переменной");
+  }
+
+  const localFreqs = Object.keys(draft.local) as Freq[];
+  const s3Freqs = Object.keys(draft.s3) as Freq[];
+  if (!localFreqs.length && !s3Freqs.length) push("local", "включите хотя бы одну частоту");
+  if (s3Freqs.length && !localFreqs.length)
+    push("s3", "сторона S3 требует HDD: копия в S3 загружается из локального снимка");
+  if (s3Freqs.length && !s3Available) push("s3", "в settings.yaml не задан s3_target");
+
+  const mirror = draft.type === "s3";
+  for (const side of ["local", "s3"] as const) {
+    for (const freq of FREQS) {
+      const opts = draft[side][freq];
+      if (!opts) continue;
+      if (mirror && opts.keep !== undefined) {
+        push(`${side}.${freq}.keep`, "для облачного хранилища версии не хранятся");
+      }
+      if (opts.keep !== undefined && opts.keep < 1) {
+        push(`${side}.${freq}.keep`, "минимум 1 копия");
+      }
+      const at = opts.at ?? DEFAULT_AT[freq];
+      try {
+        // проверка формата времени без побочных эффектов
+        const parts = at.trim().split(/\s+/);
+        const time = parts.length === 1 ? parts[0] : parts[1];
+        if (!/^\d{1,2}:\d{2}$/.test(time ?? "")) throw new Error("format");
+      } catch {
+        push(`${side}.${freq}.at`, `неверный формат, например ${AT_HINT[freq]}`);
+      }
+    }
+  }
+  return issues;
+}
+
+function mapIssues(issues: Issue[], index: number): Issue[] {
+  const prefix = `tasks.${index}.`;
+  return issues
+    .filter((issue) => issue.path.startsWith(prefix))
+    .map((issue) => ({ path: issue.path.slice(prefix.length), message: issue.message }));
+}
+
+function dedupe(issues: Issue[]): Issue[] {
+  const seen = new Set<string>();
+  return issues.filter((issue) => {
+    const key = `${issue.path}|${issue.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function SideEditor({
+  side,
+  draft,
+  onChange,
+  errors,
+  mirror,
+  defaults,
+}: {
+  side: "local" | "s3";
+  draft: Task;
+  onChange: (task: Task) => void;
+  errors: (path: string) => string | undefined;
+  mirror: boolean;
+  defaults: Record<Freq, number>;
+}) {
+  const value = draft[side];
+
+  const toggle = (freq: Freq, enabled: boolean) => {
+    const next = { ...value };
+    if (enabled) next[freq] = { at: DEFAULT_AT[freq] };
+    else delete next[freq];
+    onChange({ ...draft, [side]: next });
+  };
+
+  const update = (freq: Freq, patch: Record<string, unknown>) => {
+    onChange({
+      ...draft,
+      [side]: { ...value, [freq]: { ...value[freq], ...patch } },
+    });
+  };
+
+  return (
+    <div className="rounded-[14px] border border-border bg-surface-2/40 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="text-sm font-medium">{side === "local" ? "HDD" : "S3"}</div>
+          <div className="text-xs text-faint">
+            {side === "local" ? "копия на локальный диск" : "загрузка в холодное хранилище"}
+          </div>
+        </div>
+        {mirror ? <span className="text-[10px] uppercase tracking-wider text-faint">без версий</span> : null}
+      </div>
+
+      <div className="mt-3 space-y-2">
+        {FREQS.map((freq) => {
+          const opts = value[freq];
+          return (
+            <div
+              key={freq}
+              className={cn(
+                "rounded-xl border px-3 py-2 transition-colors",
+                opts ? "border-border bg-surface-3/50" : "border-transparent",
+              )}
+            >
+              <div className="flex items-center gap-3">
+                <Switch checked={Boolean(opts)} onCheckedChange={(checked) => toggle(freq, checked)} />
+                <span className="text-sm">{FREQ_LABEL[freq]}</span>
+              </div>
+              {opts ? (
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  <Field label="Время" error={errors(`${side}.${freq}.at`)} hint={AT_HINT[freq]}>
+                    <Input
+                      value={opts.at ?? DEFAULT_AT[freq]}
+                      onChange={(event) => update(freq, { at: event.target.value })}
+                    />
+                  </Field>
+                  {!mirror ? (
+                    <Field
+                      label="Хранить копий"
+                      error={errors(`${side}.${freq}.keep`)}
+                      hint={`по умолчанию ${defaults[freq]}`}
+                    >
+                      <Input
+                        type="number"
+                        min={1}
+                        value={opts.keep ?? ""}
+                        placeholder={String(defaults[freq])}
+                        onChange={(event) =>
+                          update(freq, {
+                            keep: event.target.value ? Number(event.target.value) : undefined,
+                          })
+                        }
+                      />
+                    </Field>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
+      {errors(side) ? <div className="mt-2 text-xs text-danger">{errors(side)}</div> : null}
+    </div>
+  );
+}
+
+export function TaskEditorPage() {
+  const { name = "" } = useParams();
+  const editing = Boolean(name);
+  const navigate = useNavigate();
+  const tasksQuery = useTasks();
+  const clientsQuery = useClients();
+  const settingsQuery = useSettings();
+  const save = useSaveTasks();
+
+  const [draft, setDraft] = useState<Task | null>(null);
+  const [serverIssues, setServerIssues] = useState<Issue[]>([]);
+
+  useEffect(() => {
+    if (draft || !tasksQuery.data || !clientsQuery.data) return;
+    if (editing) {
+      const found = tasksQuery.data.tasks.find((task) => task.name === name);
+      if (found) setDraft(structuredClone(found));
+    } else {
+      setDraft(blankTask(clientsQuery.data.clients));
+    }
+  }, [draft, editing, name, tasksQuery.data, clientsQuery.data]);
+
+  const index = useMemo(() => {
+    if (!tasksQuery.data) return -1;
+    return editing
+      ? tasksQuery.data.tasks.findIndex((task) => task.name === name)
+      : tasksQuery.data.tasks.length;
+  }, [tasksQuery.data, editing, name]);
+
+  const others = useMemo(
+    () => (tasksQuery.data ? tasksQuery.data.tasks.filter((_, i) => i !== index) : []),
+    [tasksQuery.data, index],
+  );
+
+  const candidate = useMemo(() => {
+    if (!tasksQuery.data || !draft || index < 0) return null;
+    const list = [...tasksQuery.data.tasks];
+    if (editing) list[index] = draft;
+    else list.push(draft);
+    return list;
+  }, [tasksQuery.data, draft, index, editing]);
+
+  const localIssues = useMemo(
+    () =>
+      draft
+        ? validateDraft(
+            draft,
+            others,
+            clientsQuery.data?.clients ?? {},
+            Boolean(settingsQuery.data?.s3_target),
+          )
+        : [],
+    [draft, others, clientsQuery.data, settingsQuery.data],
+  );
+
+  const candidateKey = candidate ? JSON.stringify(candidate) : "";
+
+  useEffect(() => {
+    if (!candidate || index < 0) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api.validate("tasks", { tasks: candidate });
+        if (active) setServerIssues(mapIssues(result.issues, index));
+      } catch {
+        // сервер недоступен — остаются локальные проверки
+      }
+    }, 450);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [candidateKey, index]);
+
+  const issues = useMemo(
+    () => dedupe([...localIssues, ...serverIssues]),
+    [localIssues, serverIssues],
+  );
+  const error = (path: string) => issues.find((issue) => issue.path === path)?.message;
+
+  if (editing && tasksQuery.data && !draft) {
+    return (
+      <EmptyState
+        title="Задача не найдена"
+        description="Возможно, она была переименована или удалена."
+        action={
+          <Button asChild variant="secondary">
+            <Link to="/tasks">К списку задач</Link>
+          </Button>
+        }
+      />
+    );
+  }
+
+  if (!draft || !tasksQuery.data || !clientsQuery.data || !settingsQuery.data) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-14 w-1/2" />
+        <Skeleton className="h-96" />
+      </div>
+    );
+  }
+
+  const clients = clientsQuery.data.clients;
+  const defaults = settingsQuery.data.keep_defaults;
+  const mirror = draft.type === "s3";
+  const expectedType = mirror ? "s3" : "ssh";
+  const clientOptions = Object.entries(clients).filter(([, client]) => client.type === expectedType);
+
+  const changeType = (type: Task["type"]) => {
+    const wanted = type === "s3" ? "s3" : "ssh";
+    const current = clients[draft.client];
+    const client =
+      current?.type === wanted
+        ? draft.client
+        : (Object.entries(clients).find(([, item]) => item.type === wanted)?.[0] ?? "");
+    setDraft({ ...draft, type, client });
+  };
+
+  const onSubmit = async () => {
+    if (!candidate) return;
+    try {
+      const result = await save.mutateAsync({
+        tasks: candidate,
+        revision: tasksQuery.data.revisions.tasks,
+      });
+      if (result.ok) {
+        toast.success(editing ? "Задача сохранена" : "Задача добавлена");
+        navigate(`/tasks/${encodeURIComponent(draft.name)}`);
+      } else if (result.conflict) {
+        toast.error("Файл изменён на диске", {
+          description: "Нажмите «Перечитать конфиг» в верхней панели и попробуйте снова.",
+        });
+      } else {
+        setServerIssues(mapIssues(result.issues ?? [], index));
+        toast.error("Проверьте поля формы");
+      }
+    } catch (caught) {
+      if (caught instanceof ApiError) {
+        const payload = caught.payload as SaveResult;
+        if (payload?.conflict) {
+          toast.error("Файл изменён на диске", {
+            description: "Нажмите «Перечитать конфиг» и попробуйте снова.",
+          });
+          return;
+        }
+        if (payload?.issues?.length) {
+          setServerIssues(mapIssues(payload.issues, index));
+          toast.error("Проверьте поля формы");
+          return;
+        }
+      }
+      toast.error("Не удалось сохранить задачу");
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title={editing ? `Задача ${draft.name}` : "Новая задача"}
+        subtitle="Изменения сохраняются в tasks.yaml и сразу попадают в расписание."
+        actions={
+          <Button asChild variant="ghost">
+            <Link to={editing ? `/tasks/${encodeURIComponent(draft.name)}` : "/tasks"}>
+              <ArrowLeft /> Назад
+            </Link>
+          </Button>
+        }
+      />
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="space-y-4">
+          <Card className="p-5">
+            <SectionLabel>Основное</SectionLabel>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Имя" error={error("name")} hint={editing ? "имя менять нельзя" : "латиница, цифры, - и _"}>
+                <Input
+                  value={draft.name}
+                  disabled={editing}
+                  onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                  placeholder="site1-files"
+                />
+              </Field>
+              <Field label="Тип" error={error("type")}>
+                <Select value={draft.type} onValueChange={(value) => changeType(value as Task["type"])}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="files">Файлы</SelectItem>
+                    <SelectItem value="mysql">MySQL</SelectItem>
+                    <SelectItem value="s3">Облачное хранилище</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field
+                label="Клиент"
+                error={error("client")}
+                hint={clientOptions.length ? undefined : `нет клиентов типа ${expectedType}`}
+              >
+                <Select
+                  value={draft.client}
+                  onValueChange={(value) => setDraft({ ...draft, client: value })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Выберите клиента" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {clientOptions.map(([key]) => (
+                      <SelectItem key={key} value={key}>
+                        {key}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <div className="flex items-end justify-between gap-3 pb-1">
+                <div>
+                  <div className="text-[11px] font-medium uppercase tracking-[0.12em] text-muted">
+                    Включена
+                  </div>
+                  <div className="text-xs text-faint">задача в расписании</div>
+                </div>
+                <Switch
+                  checked={draft.enabled}
+                  onCheckedChange={(checked) => setDraft({ ...draft, enabled: checked })}
+                />
+              </div>
+
+              {draft.type === "files" ? (
+                <Field label="Путь на сервере" error={error("path")} className="sm:col-span-2">
+                  <Input
+                    value={draft.path ?? ""}
+                    onChange={(event) => setDraft({ ...draft, path: event.target.value })}
+                    placeholder="/var/www/site1"
+                  />
+                </Field>
+              ) : null}
+            </div>
+          </Card>
+
+          {draft.type === "mysql" ? (
+            <Card className="p-5">
+              <SectionLabel>MySQL</SectionLabel>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Пользователь" error={error("mysql.user")}>
+                  <Input
+                    value={draft.mysql?.user ?? ""}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        mysql: { ...(draft.mysql ?? { host: "localhost", user: "", database: "", password_env: "" }), user: event.target.value },
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="База" error={error("mysql.database")}>
+                  <Input
+                    value={draft.mysql?.database ?? ""}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        mysql: { ...(draft.mysql ?? { host: "localhost", user: "", database: "", password_env: "" }), database: event.target.value },
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="Хост" error={error("mysql.host")}>
+                  <Input
+                    value={draft.mysql?.host ?? "localhost"}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        mysql: { ...(draft.mysql ?? { host: "localhost", user: "", database: "", password_env: "" }), host: event.target.value },
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="Переменная с паролем" error={error("mysql.password_env")} hint="имя из .env">
+                  <Input
+                    value={draft.mysql?.password_env ?? ""}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        mysql: { ...(draft.mysql ?? { host: "localhost", user: "", database: "", password_env: "" }), password_env: event.target.value },
+                      })
+                    }
+                    placeholder="SITE1_DB_PWD"
+                  />
+                </Field>
+              </div>
+            </Card>
+          ) : null}
+
+          <Card className="p-5">
+            <SectionLabel>Расписания</SectionLabel>
+            <div className="grid gap-3 md:grid-cols-2">
+              <SideEditor
+                side="local"
+                draft={draft}
+                onChange={setDraft}
+                errors={error}
+                mirror={mirror}
+                defaults={defaults}
+              />
+              <SideEditor
+                side="s3"
+                draft={draft}
+                onChange={setDraft}
+                errors={error}
+                mirror={mirror}
+                defaults={defaults}
+              />
+            </div>
+          </Card>
+
+          <Card className="p-5">
+            <SectionLabel>Дополнительно</SectionLabel>
+            <div className="grid gap-4">
+              <Field
+                label="Исключения"
+                error={error("exclude")}
+                hint="по одному шаблону на строку, например node_modules/"
+              >
+                <Textarea
+                  value={draft.exclude.join("\n")}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      exclude: event.target.value
+                        .split("\n")
+                        .map((line) => line.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  placeholder={"node_modules/\nvendor/\ncache/"}
+                />
+              </Field>
+            </div>
+          </Card>
+        </div>
+
+        <div className="space-y-4 lg:sticky lg:top-24 lg:h-fit">
+          <Card className="p-5">
+            <div className="text-[10px] uppercase tracking-[0.16em] text-faint">Итог</div>
+            <div className="mt-2 space-y-1 text-sm">
+              <div className="font-medium">{draft.name || "без имени"}</div>
+              <div className="text-xs text-muted">
+                {TYPE_LABEL[draft.type]} · {draft.client || "клиент не выбран"}
+              </div>
+              <div className="text-xs text-faint">
+                {Object.keys(draft.local).length + Object.keys(draft.s3).length}{" "}
+                {plural(
+                  Object.keys(draft.local).length + Object.keys(draft.s3).length,
+                  "расписание",
+                  "расписания",
+                  "расписаний",
+                )}
+              </div>
+            </div>
+
+            <div className="mt-4">
+              {issues.length ? (
+                <ErrorList issues={issues} />
+              ) : (
+                <div className="text-xs text-success">Проверки пройдены</div>
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              <Button onClick={() => void onSubmit()} disabled={save.isPending}>
+                <Save /> {save.isPending ? "Сохраняю…" : "Сохранить"}
+              </Button>
+              <Button asChild variant="ghost">
+                <Link to={editing ? `/tasks/${encodeURIComponent(draft.name)}` : "/tasks"}>
+                  Отмена
+                </Link>
+              </Button>
+            </div>
+          </Card>
+
+          <div className="rounded-[14px] border border-border bg-surface-2/40 p-4 text-xs text-faint">
+            Сервер проверяет конфиг целиком: ссылки на клиентов, уникальность имён и требование
+            HDD для стороны S3.
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
