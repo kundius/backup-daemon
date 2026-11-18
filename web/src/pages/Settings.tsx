@@ -1,9 +1,19 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { KeyRound, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 
 import { PageHeader } from "@/components/PageHeader";
+import { Field } from "@/components/form";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useSettings } from "@/lib/queries";
+import {
+  useCleanupSecrets,
+  useSecrets,
+  useSetSecret,
+  useSettings,
+} from "@/lib/queries";
 
 function Row({ label, value }: { label: string; value: ReactNode }) {
   return (
@@ -16,6 +26,11 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
 
 export function SettingsPage() {
   const { data, isLoading } = useSettings();
+  const secretsQuery = useSecrets();
+  const setSecret = useSetSecret();
+  const cleanup = useCleanupSecrets();
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
 
   if (isLoading || !data) {
     return (
@@ -29,11 +44,47 @@ export function SettingsPage() {
     );
   }
 
+  const globalSecrets = [
+    ...(data.s3_target
+      ? [
+          { name: data.s3_target.access_key_env, label: "Access key хранилища" },
+          { name: data.s3_target.secret_key_env, label: "Secret key хранилища" },
+        ]
+      : []),
+    ...(data.telegram
+      ? [{ name: data.telegram.token_env, label: "Токен Telegram" }]
+      : []),
+  ];
+
+  const isSet = (name: string) =>
+    Boolean(secretsQuery.data?.items.find((item) => item.name === name)?.set);
+
+  const saveSecrets = async () => {
+    const entries = Object.entries(values).filter(([, value]) => value.trim());
+    if (!entries.length) return;
+    setSaving(true);
+    try {
+      for (const [name, value] of entries) {
+        await setSecret.mutateAsync({ name, value: value.trim() });
+      }
+      setValues({});
+      toast.success("Секреты сохранены");
+    } catch (error) {
+      toast.error("Не удалось сохранить секрет", {
+        description: (error as Error).message,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const hasInput = Object.values(values).some((value) => value.trim());
+
   return (
     <div className="space-y-5">
       <PageHeader
         title="Настройки"
-        subtitle="Только чтение. Меняются в settings.yaml, демон подхватит изменения сам."
+        subtitle="Параметры только для чтения. Секреты можно задать здесь, они сохраняются в .env."
       />
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -106,6 +157,66 @@ export function SettingsPage() {
           </dl>
         </Card>
       </div>
+
+      {globalSecrets.length ? (
+        <Card className="p-5">
+          <div className="flex items-center gap-2">
+            <KeyRound className="size-4 text-accent" />
+            <div className="text-[10px] uppercase tracking-[0.16em] text-faint">
+              Секреты хранилища и уведомлений
+            </div>
+          </div>
+          <div className="mt-4 grid gap-4 md:grid-cols-3">
+            {globalSecrets.map((item) => (
+              <Field
+                key={item.name}
+                label={item.label}
+                hint={`${item.name} · ${isSet(item.name) ? "задана" : "не задана"}`}
+              >
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  value={values[item.name] ?? ""}
+                  onChange={(event) =>
+                    setValues({ ...values, [item.name]: event.target.value })
+                  }
+                  placeholder={isSet(item.name) ? "•••••••• (задана)" : "не задана"}
+                />
+              </Field>
+            ))}
+          </div>
+          <div className="mt-4 flex items-center gap-3">
+            <Button onClick={() => void saveSecrets()} disabled={!hasInput || saving}>
+              {saving ? "Сохраняю…" : "Сохранить секреты"}
+            </Button>
+            <span className="text-xs text-faint">
+              Пустое поле не меняет текущее значение.
+            </span>
+          </div>
+        </Card>
+      ) : null}
+
+      {secretsQuery.data?.unused.length ? (
+        <Card className="p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.16em] text-faint">
+                Неиспользуемые секреты
+              </div>
+              <div className="mt-1 text-sm text-muted">
+                {secretsQuery.data.unused.join(", ")}
+              </div>
+            </div>
+            <Button
+              variant="secondary"
+              onClick={() => cleanup.mutate()}
+              disabled={cleanup.isPending}
+            >
+              <Trash2 /> Удалить неиспользуемые
+            </Button>
+          </div>
+        </Card>
+      ) : null}
     </div>
   );
 }

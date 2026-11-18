@@ -21,7 +21,8 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Client, Issue } from "@shared/schemas";
 import { ApiError, api, type SaveResult } from "@/lib/api";
-import { useCheckClient, useClients, useSaveClients } from "@/lib/queries";
+import { useCheckClient, useClients, useSaveClients, useSecrets } from "@/lib/queries";
+import { clientSecretName, secretIsSet } from "@/lib/secrets";
 
 type Draft = { name: string; client: Client };
 
@@ -38,7 +39,17 @@ function blank(kind: "ssh" | "s3"): Client {
       };
 }
 
-function validate(draft: Draft, clients: Record<string, Client>, editing: boolean): Issue[] {
+function validate(
+  draft: Draft,
+  clients: Record<string, Client>,
+  editing: boolean,
+  secretState: {
+    keySet: boolean;
+    secretSet: boolean;
+    keyValue: string;
+    secretValue: string;
+  },
+): Issue[] {
   const issues: Issue[] = [];
   const push = (path: string, message: string) => issues.push({ path, message });
   if (!draft.name.trim()) push("name", "укажите имя");
@@ -55,8 +66,12 @@ function validate(draft: Draft, clients: Record<string, Client>, editing: boolea
   } else {
     if (!client.endpoint.trim()) push("endpoint", "укажите endpoint");
     if (!client.bucket.trim()) push("bucket", "укажите bucket");
-    if (!client.access_key_env.trim()) push("access_key_env", "укажите переменную ключа");
-    if (!client.secret_key_env.trim()) push("secret_key_env", "укажите переменную секрета");
+    if (!secretState.keySet && !secretState.keyValue.trim()) {
+      push("access_key_env", "задайте ключ доступа");
+    }
+    if (!secretState.secretSet && !secretState.secretValue.trim()) {
+      push("secret_key_env", "задайте секрет");
+    }
   }
   return issues;
 }
@@ -87,8 +102,11 @@ function ClientForm({
   onSaved: () => void;
 }) {
   const save = useSaveClients();
+  const secretsQuery = useSecrets();
   const [draft, setDraft] = useState<Draft>({ name: "", client: blank("ssh") });
   const [serverIssues, setServerIssues] = useState<Issue[]>([]);
+  const [keyValue, setKeyValue] = useState("");
+  const [secretValue, setSecretValue] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -99,12 +117,38 @@ function ClientForm({
       setDraft({ name: "", client: blank("ssh") });
     }
     setServerIssues([]);
+    setKeyValue("");
+    setSecretValue("");
   }, [open, existing, clients]);
+
+  const keyName =
+    draft.client.type === "s3"
+      ? draft.client.access_key_env || clientSecretName(draft.name, "key")
+      : "";
+  const secretName =
+    draft.client.type === "s3"
+      ? draft.client.secret_key_env || clientSecretName(draft.name, "secret")
+      : "";
+  const keySet = secretsQuery.data
+    ? secretIsSet(secretsQuery.data, keyName)
+    : true;
+  const secretSet = secretsQuery.data
+    ? secretIsSet(secretsQuery.data, secretName)
+    : true;
+
+  const normalizedClient = useMemo<Client>(() => {
+    if (draft.client.type !== "s3") return draft.client;
+    return {
+      ...draft.client,
+      access_key_env: keyName,
+      secret_key_env: secretName,
+    };
+  }, [draft.client, keyName, secretName]);
 
   const candidate = useMemo(() => {
     if (!draft.name.trim()) return null;
-    return { ...clients, [draft.name]: draft.client };
-  }, [clients, draft]);
+    return { ...clients, [draft.name]: normalizedClient };
+  }, [clients, draft.name, normalizedClient]);
 
   const candidateKey = candidate ? JSON.stringify(candidate) : "";
 
@@ -125,7 +169,12 @@ function ClientForm({
     };
   }, [open, candidateKey, draft.name]);
 
-  const local = validate(draft, clients, Boolean(existing));
+  const local = validate(draft, clients, Boolean(existing), {
+    keySet,
+    secretSet,
+    keyValue,
+    secretValue,
+  });
   const issues = [...local, ...serverIssues].filter(
     (issue, index, list) =>
       list.findIndex((item) => item.path === issue.path && item.message === issue.message) === index,
@@ -135,8 +184,20 @@ function ClientForm({
   const submit = async () => {
     if (!candidate) return;
     try {
-      const result = await save.mutateAsync({ clients: candidate, revision });
+      const changes: Record<string, string> = {};
+      if (draft.client.type === "s3") {
+        if (keyValue.trim()) changes[keyName] = keyValue.trim();
+        if (secretValue.trim()) changes[secretName] = secretValue.trim();
+      }
+      const result = await save.mutateAsync({
+        clients: candidate,
+        revision,
+        secrets: changes,
+        secretsRevision: secretsQuery.data?.revision,
+      });
       if (result.ok) {
+        setKeyValue("");
+        setSecretValue("");
         toast.success(existing ? "Клиент сохранён" : "Клиент добавлен");
         onSaved();
         onClose();
@@ -182,16 +243,46 @@ function ClientForm({
               <Input
                 value={draft.name}
                 disabled={Boolean(existing)}
-                onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (draft.client.type === "s3") {
+                    const oldKey = clientSecretName(draft.name, "key");
+                    const oldSecret = clientSecretName(draft.name, "secret");
+                    setDraft({
+                      ...draft,
+                      name: value,
+                      client: {
+                        ...draft.client,
+                        access_key_env:
+                          !draft.client.access_key_env ||
+                          draft.client.access_key_env === oldKey
+                            ? clientSecretName(value, "key")
+                            : draft.client.access_key_env,
+                        secret_key_env:
+                          !draft.client.secret_key_env ||
+                          draft.client.secret_key_env === oldSecret
+                            ? clientSecretName(value, "secret")
+                            : draft.client.secret_key_env,
+                      },
+                    });
+                    return;
+                  }
+                  setDraft({ ...draft, name: value });
+                }}
                 placeholder="site1-host"
               />
             </Field>
             <Field label="Тип">
               <Select
                 value={client.type}
-                onValueChange={(value) =>
-                  setDraft({ ...draft, client: blank(value as "ssh" | "s3") })
-                }
+                onValueChange={(value) => {
+                  const next = blank(value as "ssh" | "s3");
+                  if (next.type === "s3") {
+                    next.access_key_env = clientSecretName(draft.name, "key");
+                    next.secret_key_env = clientSecretName(draft.name, "secret");
+                  }
+                  setDraft({ ...draft, client: next });
+                }}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -273,25 +364,30 @@ function ClientForm({
                   }
                 />
               </Field>
-              <Field label="Переменная ключа" error={error("access_key_env")}>
+              <Field
+                label="Access key"
+                error={error("access_key_env")}
+                hint={`${keyName} · ${keySet ? "задана" : "не задана"}`}
+              >
                 <Input
-                  value={client.access_key_env}
-                  onChange={(event) =>
-                    setDraft({
-                      ...draft,
-                      client: { ...client, access_key_env: event.target.value },
-                    })
-                  }
-                  placeholder="LEGACY_S3_KEY"
+                  type="password"
+                  autoComplete="new-password"
+                  value={keyValue}
+                  onChange={(event) => setKeyValue(event.target.value)}
+                  placeholder={keySet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
                 />
               </Field>
-              <Field label="Переменная секрета" error={error("secret_key_env")}>
+              <Field
+                label="Secret key"
+                error={error("secret_key_env")}
+                hint={`${secretName} · ${secretSet ? "задана" : "не задана"}`}
+              >
                 <Input
-                  value={client.secret_key_env}
-                  onChange={(event) =>
-                    setDraft({ ...draft, client: { ...client, secret_key_env: event.target.value } })
-                  }
-                  placeholder="LEGACY_S3_SECRET"
+                  type="password"
+                  autoComplete="new-password"
+                  value={secretValue}
+                  onChange={(event) => setSecretValue(event.target.value)}
+                  placeholder={secretSet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
                 />
               </Field>
             </div>

@@ -2,13 +2,8 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { FREQS, type Freq } from "../shared/schedule.ts";
-import {
-  ConfigError,
-  PROJECT_DIR,
-  loadEnvFile,
-  loadContext,
-  pathsOf,
-} from "./config/load.ts";
+import { ConfigError, PROJECT_DIR, loadContext, pathsOf } from "./config/load.ts";
+import { initSecrets } from "./config/secrets.ts";
 import { ConfigStore } from "./config/store.ts";
 import { checkAll } from "./engine/check.ts";
 import { Scheduler, type Side } from "./engine/scheduler.ts";
@@ -92,7 +87,6 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
 
-  loadEnvFile(path.join(PROJECT_DIR, ".env"));
   const configDir = path.resolve(
     parsed.values["config-dir"] ?? path.join(PROJECT_DIR, "config"),
   );
@@ -110,6 +104,7 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   const paths = pathsOf(config.settings);
+  initSecrets(paths.stateDir);
   initLog(paths.stateDir);
   const state = new State(path.join(paths.stateDir, "state.json"));
   const scheduler = new Scheduler(config, state);

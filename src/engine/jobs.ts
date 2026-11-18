@@ -17,7 +17,8 @@ import type {
   SshClient,
   Task,
 } from "../../shared/schemas.ts";
-import { pathsOf, secret, type LoadedConfig } from "../config/load.ts";
+import { pathsOf, type LoadedConfig } from "../config/load.ts";
+import { secret } from "../config/secrets.ts";
 import { cleanPartials, latestSnapshot, prune, publish } from "./snapshots.ts";
 import {
   JobError,

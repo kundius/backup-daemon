@@ -15,7 +15,8 @@ import { DEFAULT_AT, FREQS, type Freq } from "@shared/schedule";
 import type { Client, Issue, Task } from "@shared/schemas";
 import { ApiError, api, type SaveResult } from "@/lib/api";
 import { FREQ_LABEL, TYPE_LABEL, plural } from "@/lib/format";
-import { useClients, useSaveTasks, useSettings, useTasks } from "@/lib/queries";
+import { useClients, useSaveTasks, useSecrets, useSettings, useTasks } from "@/lib/queries";
+import { secretIsSet, taskPasswordName } from "@/lib/secrets";
 import { cn } from "@/lib/utils";
 
 const AT_HINT: Record<Freq, string> = {
@@ -221,9 +222,11 @@ export function TaskEditorPage() {
   const clientsQuery = useClients();
   const settingsQuery = useSettings();
   const save = useSaveTasks();
+  const secretsQuery = useSecrets();
 
   const [draft, setDraft] = useState<Task | null>(null);
   const [serverIssues, setServerIssues] = useState<Issue[]>([]);
+  const [password, setPassword] = useState("");
 
   useEffect(() => {
     if (draft || !tasksQuery.data || !clientsQuery.data) return;
@@ -247,13 +250,31 @@ export function TaskEditorPage() {
     [tasksQuery.data, index],
   );
 
+  const passwordName =
+    draft?.mysql?.password_env || (draft ? taskPasswordName(draft.name) : "");
+
+  const normalized = useMemo(() => {
+    if (!draft) return null;
+    if (draft.type !== "mysql") return draft;
+    return {
+      ...draft,
+      mysql: {
+        host: "localhost",
+        user: "",
+        database: "",
+        ...draft.mysql,
+        password_env: passwordName,
+      },
+    };
+  }, [draft, passwordName]);
+
   const candidate = useMemo(() => {
-    if (!tasksQuery.data || !draft || index < 0) return null;
+    if (!tasksQuery.data || !normalized || index < 0) return null;
     const list = [...tasksQuery.data.tasks];
-    if (editing) list[index] = draft;
-    else list.push(draft);
+    if (editing) list[index] = normalized;
+    else list.push(normalized);
     return list;
-  }, [tasksQuery.data, draft, index, editing]);
+  }, [tasksQuery.data, normalized, index, editing]);
 
   const localIssues = useMemo(
     () =>
@@ -287,9 +308,16 @@ export function TaskEditorPage() {
     };
   }, [candidateKey, index]);
 
+  const passwordSet = secretIsSet(secretsQuery.data, passwordName);
+  const secretIssues = useMemo<Issue[]>(() => {
+    if (!draft || draft.type !== "mysql") return [];
+    if (passwordSet || password.trim()) return [];
+    return [{ path: "mysql.password_env", message: "задайте пароль" }];
+  }, [draft, passwordSet, password]);
+
   const issues = useMemo(
-    () => dedupe([...localIssues, ...serverIssues]),
-    [localIssues, serverIssues],
+    () => dedupe([...localIssues, ...secretIssues, ...serverIssues]),
+    [localIssues, secretIssues, serverIssues],
   );
   const error = (path: string) => issues.find((issue) => issue.path === path)?.message;
 
@@ -307,7 +335,13 @@ export function TaskEditorPage() {
     );
   }
 
-  if (!draft || !tasksQuery.data || !clientsQuery.data || !settingsQuery.data) {
+  if (
+    !draft ||
+    !tasksQuery.data ||
+    !clientsQuery.data ||
+    !settingsQuery.data ||
+    !secretsQuery.data
+  ) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-14 w-1/2" />
@@ -329,17 +363,37 @@ export function TaskEditorPage() {
       current?.type === wanted
         ? draft.client
         : (Object.entries(clients).find(([, item]) => item.type === wanted)?.[0] ?? "");
-    setDraft({ ...draft, type, client });
+    setDraft({
+      ...draft,
+      type,
+      client,
+      mysql:
+        type === "mysql" && !draft.mysql
+          ? {
+              host: "localhost",
+              user: "",
+              database: "",
+              password_env: taskPasswordName(draft.name),
+            }
+          : draft.mysql,
+    });
   };
 
   const onSubmit = async () => {
     if (!candidate) return;
     try {
+      const changes: Record<string, string> = {};
+      if (draft.type === "mysql" && password.trim()) {
+        changes[passwordName] = password.trim();
+      }
       const result = await save.mutateAsync({
         tasks: candidate,
         revision: tasksQuery.data.revisions.tasks,
+        secrets: changes,
+        secretsRevision: secretsQuery.data.revision,
       });
       if (result.ok) {
+        setPassword("");
         toast.success(editing ? "Задача сохранена" : "Задача добавлена");
         navigate(`/tasks/${encodeURIComponent(draft.name)}`);
       } else if (result.conflict) {
@@ -392,7 +446,20 @@ export function TaskEditorPage() {
                 <Input
                   value={draft.name}
                   disabled={editing}
-                  onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    const auto = taskPasswordName(draft.name);
+                    setDraft({
+                      ...draft,
+                      name: value,
+                      mysql:
+                        draft.mysql &&
+                        (!draft.mysql.password_env ||
+                          draft.mysql.password_env === auto)
+                          ? { ...draft.mysql, password_env: taskPasswordName(value) }
+                          : draft.mysql,
+                    });
+                  }}
                   placeholder="site1-files"
                 />
               </Field>
@@ -491,16 +558,17 @@ export function TaskEditorPage() {
                     }
                   />
                 </Field>
-                <Field label="Переменная с паролем" error={error("mysql.password_env")} hint="имя из .env">
+                <Field
+                  label="Пароль MySQL"
+                  error={error("mysql.password_env")}
+                  hint={`${passwordName} · ${passwordSet ? "задана" : "не задана"}`}
+                >
                   <Input
-                    value={draft.mysql?.password_env ?? ""}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        mysql: { ...(draft.mysql ?? { host: "localhost", user: "", database: "", password_env: "" }), password_env: event.target.value },
-                      })
-                    }
-                    placeholder="SITE1_DB_PWD"
+                    type="password"
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    placeholder={passwordSet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
                   />
                 </Field>
               </div>

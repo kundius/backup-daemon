@@ -57,6 +57,19 @@ export interface SnapshotInfo {
   base: string | null;
 }
 
+export interface SecretItem {
+  name: string;
+  set: boolean;
+  managed: boolean;
+  usedBy: string[];
+}
+
+export interface SecretsResponse {
+  revision: string;
+  items: SecretItem[];
+  unused: string[];
+}
+
 export interface SafeSettings {
   bandwidth_limit_mbit: number | null;
   max_parallel: number;
@@ -65,7 +78,14 @@ export interface SafeSettings {
   max_attempts: number;
   stale_grace_hours: number;
   keep_defaults: Record<Freq, number>;
-  s3_target: { endpoint: string; bucket: string; prefix: string } | null;
+  s3_target: {
+    endpoint: string;
+    bucket: string;
+    prefix: string;
+    access_key_env: string;
+    secret_key_env: string;
+  } | null;
+  telegram: { token_env: string; chat_id: string } | null;
   web: { enabled: boolean; host: string; port: number };
   paths: { localRoot: string; tmpDir: string; stateDir: string };
   counts: { tasks: number; clients: number };
@@ -167,10 +187,47 @@ export const api = {
     }>("POST", "/api/reload"),
   validate: (file: "clients" | "tasks", data: unknown) =>
     request<{ issues: Issue[] }>("POST", "/api/validate", { file, data }),
-  saveTasks: (tasks: Task[], revision: string) =>
-    request<SaveResult>("PUT", "/api/tasks", { tasks, revision }),
-  saveClients: (clients: Record<string, Client>, revision: string) =>
-    request<SaveResult>("PUT", "/api/clients", { clients, revision }),
+  saveTasks: (
+    tasks: Task[],
+    revision: string,
+    secrets?: Record<string, string>,
+    secretsRevision?: string,
+  ) =>
+    request<SaveResult>("PUT", "/api/tasks", {
+      tasks,
+      revision,
+      secrets,
+      secretsRevision,
+    }),
+  saveClients: (
+    clients: Record<string, Client>,
+    revision: string,
+    secrets?: Record<string, string>,
+    secretsRevision?: string,
+  ) =>
+    request<SaveResult>("PUT", "/api/clients", {
+      clients,
+      revision,
+      secrets,
+      secretsRevision,
+    }),
+  secrets: () => request<SecretsResponse>("GET", "/api/secrets"),
+  setSecret: (name: string, value: string, revision?: string) =>
+    request<{ ok: boolean; revision: string }>(
+      "PUT",
+      `/api/secrets/${encodeURIComponent(name)}`,
+      { value, revision },
+    ),
+  deleteSecret: (name: string) =>
+    request<{ removed: string[]; revision: string }>(
+      "DELETE",
+      `/api/secrets/${encodeURIComponent(name)}`,
+    ),
+  cleanupSecrets: () =>
+    request<{ removed: string[]; revision: string }>(
+      "POST",
+      "/api/secrets/cleanup",
+    ),
   checkClient: (name: string) =>
     request<{ items: Array<{ label: string; ok: boolean; detail: string }> }>(
       "POST",

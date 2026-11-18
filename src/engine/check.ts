@@ -1,5 +1,6 @@
 import type { LoadedConfig } from "../config/load.ts";
 import { requiredEnv } from "../config/load.ts";
+import { hasSecret } from "../config/secrets.ts";
 import {
   MYSQL_CHECK,
   RCLONE_NET,
@@ -21,8 +22,8 @@ const TOOLS = ["rsync", "mysqldump", "mysql"];
 export function checkEnv(config: LoadedConfig): CheckItem[] {
   return requiredEnv(config).map((name) => ({
     label: name,
-    ok: Boolean(process.env[name]),
-    detail: process.env[name] ? "задана" : "не задана в .env",
+    ok: hasSecret(name),
+    detail: hasSecret(name) ? "задана" : "не задана в .env",
   }));
 }
 

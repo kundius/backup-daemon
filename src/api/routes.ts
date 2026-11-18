@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { FREQS, type Freq } from "../../shared/schedule.ts";
 import type { Task } from "../../shared/schemas.ts";
 import { PROJECT_DIR, pathsOf, type LoadedConfig } from "../config/load.ts";
+import { secrets } from "../config/secrets.ts";
 import type { ConfigStore } from "../config/store.ts";
 import { checkClient } from "../engine/check.ts";
 import type { Scheduler, Side } from "../engine/scheduler.ts";
@@ -25,6 +26,38 @@ function safeConfig(store: ConfigStore): LoadedConfig | null {
   } catch {
     return null;
   }
+}
+
+function addUsage(
+  map: Map<string, string[]>,
+  name: string | undefined,
+  who: string,
+): void {
+  if (!name) return;
+  const list = map.get(name) ?? [];
+  if (!list.includes(who)) list.push(who);
+  map.set(name, list);
+}
+
+export function secretUsage(config: LoadedConfig): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  const target = config.settings.s3_target;
+  if (target) {
+    addUsage(map, target.access_key_env, "S3-хранилище");
+    addUsage(map, target.secret_key_env, "S3-хранилище");
+  }
+  if (config.settings.telegram) {
+    addUsage(map, config.settings.telegram.token_env, "Telegram");
+  }
+  for (const [name, client] of Object.entries(config.clients)) {
+    if (client.type !== "s3") continue;
+    addUsage(map, client.access_key_env, `клиент ${name}`);
+    addUsage(map, client.secret_key_env, `клиент ${name}`);
+  }
+  for (const task of config.tasks) {
+    if (task.mysql) addUsage(map, task.mysql.password_env, `задача ${task.name}`);
+  }
+  return map;
 }
 
 function snapshotsOf(config: LoadedConfig, name: string) {
@@ -60,6 +93,79 @@ export function createApi(deps: ApiDeps): Hono {
     }
     await next();
   });
+
+
+  type Outcome = { status: number; body: unknown };
+  const respond = (c: any, outcome: Outcome) =>
+    c.json(outcome.body as never, outcome.status as 200);
+
+  const saveConfig = (
+    file: "tasks" | "clients",
+    doc: unknown,
+    revision: string,
+    changes: unknown,
+    secretsRevision: unknown,
+  ): Outcome => {
+    deps.store.ensureFresh();
+    const current = safeConfig(deps.store);
+    if (!current) return { status: 503, body: { error: "конфиг не загружен" } };
+    if (current.revisions[file] !== revision) {
+      return { status: 409, body: { ok: false, conflict: true } };
+    }
+    const issues = deps.store.validateOnly(file, doc);
+    if (issues.length) return { status: 422, body: { ok: false, issues } };
+
+    let patch: Record<string, string> = {};
+    if (changes !== undefined) {
+      if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
+        return { status: 400, body: { error: "secrets должен быть объектом" } };
+      }
+      patch = Object.fromEntries(
+        Object.entries(changes as Record<string, unknown>).filter(
+          (entry): entry is [string, string] =>
+            typeof entry[1] === "string" && entry[1].length > 0,
+        ),
+      );
+    }
+    const hasPatch = Object.keys(patch).length > 0;
+    if (
+      hasPatch &&
+      typeof secretsRevision === "string" &&
+      secretsRevision !== secrets().revision()
+    ) {
+      return {
+        status: 409,
+        body: { ok: false, conflict: true, error: "секреты изменены на диске" },
+      };
+    }
+
+    const snapshot = hasPatch ? secrets().snapshot() : null;
+    if (hasPatch) {
+      try {
+        secrets().setMany(patch);
+      } catch (error) {
+        return {
+          status: 422,
+          body: {
+            ok: false,
+            issues: [{ path: "secrets", message: (error as Error).message }],
+          },
+        };
+      }
+    }
+
+    const result = deps.store.save(file, doc, revision);
+    if (!result.ok) {
+      if (snapshot) secrets().restore(snapshot);
+      return { status: result.conflict ? 409 : 422, body: result };
+    }
+    secrets().cleanup(new Set(secretUsage(deps.store.get()).keys()));
+    deps.scheduler.reload(deps.store.get());
+    return {
+      status: 200,
+      body: { ...result, secretsRevision: secrets().revision() },
+    };
+  };
 
   app.get("/api/session", (c) => c.json({ token: csrfToken }));
 
@@ -140,7 +246,12 @@ export function createApi(deps: ApiDeps): Hono {
             endpoint: settings.s3_target.endpoint,
             bucket: settings.s3_target.bucket,
             prefix: settings.s3_target.prefix ?? "",
+            access_key_env: settings.s3_target.access_key_env,
+            secret_key_env: settings.s3_target.secret_key_env,
           }
+        : null,
+      telegram: settings.telegram
+        ? { token_env: settings.telegram.token_env, chat_id: settings.telegram.chat_id }
         : null,
       web: settings.web,
       paths: pathsOf(settings),
@@ -247,23 +358,103 @@ export function createApi(deps: ApiDeps): Hono {
     return c.json({ issues: deps.store.validateOnly(body.file, body.data) });
   });
 
+  app.get("/api/secrets", (c) => {
+    const config = safeConfig(deps.store);
+    const usage = config ? secretUsage(config) : new Map<string, string[]>();
+    const store = secrets();
+    const stored = store.entries();
+    const byName = new Map(stored.map((entry) => [entry.name, entry]));
+    const items = [...usage.entries()].map(([name, usedBy]) => {
+      const entry = byName.get(name);
+      return {
+        name,
+        set: entry?.set ?? false,
+        managed: entry?.managed ?? false,
+        usedBy,
+      };
+    });
+    for (const entry of stored) {
+      if (!usage.has(entry.name)) items.push({ ...entry, usedBy: [] });
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    return c.json({
+      revision: store.revision(),
+      items,
+      unused: store.managedNames().filter((name) => !usage.has(name)),
+    });
+  });
+
+  app.put("/api/secrets/:name", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      value?: string;
+      revision?: string;
+    };
+    if (typeof body.value !== "string" || !body.value) {
+      return c.json({ error: "нужно непустое значение" }, 400);
+    }
+    if (
+      typeof body.revision === "string" &&
+      body.revision !== secrets().revision()
+    ) {
+      return c.json({ error: "секреты изменены на диске", conflict: true }, 409);
+    }
+    try {
+      secrets().set(c.req.param("name"), body.value);
+    } catch (error) {
+      return c.json({ error: (error as Error).message }, 422);
+    }
+    return c.json({ ok: true, revision: secrets().revision() });
+  });
+
+  app.delete("/api/secrets/:name", (c) => {
+    const config = safeConfig(deps.store);
+    const name = c.req.param("name");
+    const usage = config ? secretUsage(config) : new Map<string, string[]>();
+    if (usage.has(name)) {
+      return c.json(
+        { error: `секрет используется: ${usage.get(name)?.join(", ")}` },
+        409,
+      );
+    }
+    const removed = secrets().removeMany([name]);
+    return c.json({ removed, revision: secrets().revision() });
+  });
+
+  app.post("/api/secrets/cleanup", (c) => {
+    const config = safeConfig(deps.store);
+    const usage = config ? secretUsage(config) : new Map<string, string[]>();
+    const removed = secrets().cleanup(new Set(usage.keys()));
+    return c.json({ removed, revision: secrets().revision() });
+  });
+
   app.put("/api/tasks", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       tasks?: unknown;
       revision?: string;
+      secrets?: unknown;
+      secretsRevision?: string;
     };
     if (!Array.isArray(body.tasks) || typeof body.revision !== "string") {
       return c.json({ error: "нужны tasks и revision" }, 400);
     }
-    const result = deps.store.save("tasks", { tasks: body.tasks }, body.revision);
-    if (result.ok) deps.scheduler.reload(deps.store.get());
-    return c.json(result, result.conflict ? 409 : result.ok ? 200 : 422);
+    return respond(
+      c,
+      saveConfig(
+        "tasks",
+        { tasks: body.tasks },
+        body.revision,
+        body.secrets,
+        body.secretsRevision,
+      ),
+    );
   });
 
   app.put("/api/clients", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       clients?: unknown;
       revision?: string;
+      secrets?: unknown;
+      secretsRevision?: string;
     };
     if (
       !body.clients ||
@@ -272,13 +463,16 @@ export function createApi(deps: ApiDeps): Hono {
     ) {
       return c.json({ error: "нужны clients и revision" }, 400);
     }
-    const result = deps.store.save(
-      "clients",
-      { clients: body.clients },
-      body.revision,
+    return respond(
+      c,
+      saveConfig(
+        "clients",
+        { clients: body.clients },
+        body.revision,
+        body.secrets,
+        body.secretsRevision,
+      ),
     );
-    if (result.ok) deps.scheduler.reload(deps.store.get());
-    return c.json(result, result.conflict ? 409 : result.ok ? 200 : 422);
   });
 
   app.post("/api/clients/:name/check", async (c) => {

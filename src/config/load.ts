@@ -73,33 +73,6 @@ export function pathsOf(settings: Settings) {
   };
 }
 
-export function loadEnvFile(file: string): void {
-  if (!fs.existsSync(file)) return;
-  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
-    const index = trimmed.indexOf("=");
-    const key = trimmed.slice(0, index).trim();
-    let value = trimmed.slice(index + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    if (!(key in process.env)) process.env[key] = value;
-  }
-}
-
-export function secret(envName: string): string {
-  const value = process.env[envName];
-  if (!value) {
-    throw new ConfigError(
-      `не задана переменная окружения ${envName} (см. .env)`,
-    );
-  }
-  return value;
-}
 
 function readFileDoc(file: string): FileDoc {
   if (!fs.existsSync(file)) {

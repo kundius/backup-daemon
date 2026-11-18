@@ -1,5 +1,5 @@
 import { log } from "../log.ts";
-import { secret } from "../config/load.ts";
+import { secret } from "../config/secrets.ts";
 import type { Settings } from "../../shared/schemas.ts";
 
 export async function notify(settings: Settings, text: string): Promise<void> {

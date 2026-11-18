@@ -83,11 +83,21 @@ export function useReload() {
 export function useSaveTasks() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ tasks, revision }: { tasks: Task[]; revision: string }) =>
-      api.saveTasks(tasks, revision),
+    mutationFn: ({
+      tasks,
+      revision,
+      secrets,
+      secretsRevision,
+    }: {
+      tasks: Task[];
+      revision: string;
+      secrets?: Record<string, string>;
+      secretsRevision?: string;
+    }) => api.saveTasks(tasks, revision, secrets, secretsRevision),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["tasks"] });
       void client.invalidateQueries({ queryKey: ["status"] });
+      void client.invalidateQueries({ queryKey: ["secrets"] });
     },
   });
 }
@@ -98,18 +108,76 @@ export function useSaveClients() {
     mutationFn: ({
       clients,
       revision,
+      secrets,
+      secretsRevision,
     }: {
       clients: Record<string, Client>;
       revision: string;
-    }) => api.saveClients(clients, revision),
+      secrets?: Record<string, string>;
+      secretsRevision?: string;
+    }) => api.saveClients(clients, revision, secrets, secretsRevision),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["clients"] });
       void client.invalidateQueries({ queryKey: ["tasks"] });
       void client.invalidateQueries({ queryKey: ["status"] });
+      void client.invalidateQueries({ queryKey: ["secrets"] });
     },
   });
 }
 
 export function useCheckClient() {
   return useMutation({ mutationFn: api.checkClient });
+}
+
+export function useSecrets() {
+  return useQuery({
+    queryKey: ["secrets"],
+    queryFn: api.secrets,
+    refetchInterval: 5000,
+  });
+}
+
+export function useSetSecret() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      name,
+      value,
+      revision,
+    }: {
+      name: string;
+      value: string;
+      revision?: string;
+    }) => api.setSecret(name, value, revision),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["secrets"] });
+      void client.invalidateQueries({ queryKey: ["status"] });
+      void client.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
+}
+
+export function useDeleteSecret() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => api.deleteSecret(name),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["secrets"] });
+    },
+  });
+}
+
+export function useCleanupSecrets() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: api.cleanupSecrets,
+    onSuccess: (data) => {
+      toast.success(
+        data.removed.length
+          ? `Удалено: ${data.removed.join(", ")}`
+          : "Неиспользуемых секретов нет",
+      );
+      void client.invalidateQueries({ queryKey: ["secrets"] });
+    },
+  });
 }
