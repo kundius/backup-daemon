@@ -49,7 +49,7 @@
   --primary-bg: #efe6d9;
   --primary-fg: #221e1a;
   --chart: #e2a57e;
-  --shadow: 0 24px 60px -34px rgba(0, 0, 0, 0.9);
+  --shadow: 0 12px 30px -26px rgba(0, 0, 0, 0.72);
   --input-bg: rgba(255, 255, 255, 0.04);
 }
 
@@ -75,7 +75,7 @@
   --primary-bg: #2a2520;
   --primary-fg: #f7f2ea;
   --chart: #b5572f;
-  --shadow: 0 20px 50px -34px rgba(70, 50, 30, 0.45);
+  --shadow: 0 10px 24px -22px rgba(70, 50, 30, 0.28);
   --input-bg: rgba(255, 255, 255, 0.55);
 }
 

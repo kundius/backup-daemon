@@ -35,7 +35,14 @@ export function LogsPage() {
 
       <Card className="p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <Select value={task} onValueChange={setTask}>
+          <Select
+            items={[
+              { value: "all", label: "Все задачи" },
+              ...tasks.map((item) => ({ value: item.name, label: item.name })),
+            ]}
+            value={task}
+            onValueChange={(value) => setTask(value ?? "all")}
+          >
             <SelectTrigger className="w-56">
               <SelectValue />
             </SelectTrigger>

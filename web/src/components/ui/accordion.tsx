@@ -1,14 +1,42 @@
 import * as React from "react";
-import * as AccordionPrimitive from "@radix-ui/react-accordion";
+import { Accordion as AccordionPrimitive } from "@base-ui/react/accordion";
 import { ChevronDown } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-export const Accordion = AccordionPrimitive.Root;
+type AccordionValue = string | string[];
+
+export type AccordionProps = Omit<
+  AccordionPrimitive.Root.Props,
+  "multiple" | "value" | "defaultValue"
+> & {
+  type?: "single" | "multiple";
+  value?: AccordionValue;
+  defaultValue?: AccordionValue;
+};
+
+const toArray = (value?: AccordionValue) =>
+  value === undefined ? undefined : Array.isArray(value) ? value : [value];
+
+export function Accordion({
+  type = "single",
+  value,
+  defaultValue,
+  ...props
+}: AccordionProps) {
+  return (
+    <AccordionPrimitive.Root
+      multiple={type === "multiple"}
+      value={toArray(value)}
+      defaultValue={toArray(defaultValue)}
+      {...props}
+    />
+  );
+}
 
 export const AccordionItem = React.forwardRef<
-  React.ElementRef<typeof AccordionPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof AccordionPrimitive.Item>
+  HTMLDivElement,
+  AccordionPrimitive.Item.Props
 >(({ className, ...props }, ref) => (
   <AccordionPrimitive.Item
     ref={ref}
@@ -19,14 +47,14 @@ export const AccordionItem = React.forwardRef<
 AccordionItem.displayName = "AccordionItem";
 
 export const AccordionTrigger = React.forwardRef<
-  React.ElementRef<typeof AccordionPrimitive.Trigger>,
-  React.ComponentPropsWithoutRef<typeof AccordionPrimitive.Trigger>
+  HTMLButtonElement,
+  AccordionPrimitive.Trigger.Props
 >(({ className, children, ...props }, ref) => (
   <AccordionPrimitive.Header className="flex">
     <AccordionPrimitive.Trigger
       ref={ref}
       className={cn(
-        "group flex flex-1 items-center justify-between gap-3 py-3 text-left text-sm transition-colors hover:text-text focus:outline-none [&[data-state=open]>svg]:rotate-180",
+        "group flex flex-1 items-center justify-between gap-3 py-3 text-left text-sm transition-colors hover:text-text focus:outline-none [&[data-panel-open]>svg]:rotate-180",
         className,
       )}
       {...props}
@@ -39,15 +67,11 @@ export const AccordionTrigger = React.forwardRef<
 AccordionTrigger.displayName = "AccordionTrigger";
 
 export const AccordionContent = React.forwardRef<
-  React.ElementRef<typeof AccordionPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof AccordionPrimitive.Content>
+  HTMLDivElement,
+  AccordionPrimitive.Panel.Props
 >(({ className, children, ...props }, ref) => (
-  <AccordionPrimitive.Content
-    ref={ref}
-    className="overflow-hidden data-[state=closed]:animate-none"
-    {...props}
-  >
+  <AccordionPrimitive.Panel ref={ref} className="overflow-hidden" {...props}>
     <div className={cn("pb-3", className)}>{children}</div>
-  </AccordionPrimitive.Content>
+  </AccordionPrimitive.Panel>
 ));
 AccordionContent.displayName = "AccordionContent";

@@ -119,7 +119,7 @@ export function Dashboard() {
 
       <section>
         <SectionLabel>Требует внимания</SectionLabel>
-        <div className="grid gap-4 lg:grid-cols-[1.15fr_1fr]">
+        <div className="grid gap-4 md:grid-cols-2">
           <Card className="relative overflow-hidden p-5">
             <div className="pointer-events-none absolute -right-20 -top-24 size-64 rounded-full bg-danger/10 blur-3xl" />
             <div className="text-[10px] uppercase tracking-[0.16em] text-faint">
@@ -194,7 +194,7 @@ export function Dashboard() {
 
       <section>
         <SectionLabel>Состояние</SectionLabel>
-        <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
+        <div className="grid gap-4 md:grid-cols-2">
           <Card className="p-5">
             <RunsChart data={data.history} />
           </Card>

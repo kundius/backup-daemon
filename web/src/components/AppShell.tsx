@@ -8,7 +8,6 @@ import {
   ListChecks,
   Moon,
   PanelLeft,
-  Plus,
   RefreshCw,
   ScrollText,
   Search,
@@ -90,14 +89,19 @@ export function AppShell() {
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
 
-      <div className="mx-auto flex max-w-[1500px] gap-4 p-3 md:p-5">
+      <div className="mx-auto flex min-h-svh w-full max-w-[1600px]">
         <aside
           className={cn(
-            "glass sticky top-5 hidden h-[calc(100vh-2.5rem)] shrink-0 flex-col rounded-[20px] p-3 transition-[width] duration-200 md:flex",
+            "sticky top-0 hidden h-svh shrink-0 flex-col border-r border-border bg-surface transition-[width] duration-200 before:absolute before:inset-y-0 before:right-full before:w-screen before:bg-surface before:backdrop-blur-2xl backdrop-blur-2xl md:flex",
             collapsed ? "w-[68px]" : "w-[248px]",
           )}
         >
-          <div className={cn("flex items-center gap-2 px-1", collapsed && "justify-center")}>
+          <div
+            className={cn(
+              "relative flex h-[60px] shrink-0 items-center gap-2 px-4 after:absolute after:inset-x-3 after:bottom-0 after:h-px after:bg-border",
+              collapsed && "justify-center",
+            )}
+          >
             <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-accent/15 text-accent">
               <Activity className="size-4" />
             </div>
@@ -109,7 +113,8 @@ export function AppShell() {
             ) : null}
           </div>
 
-          <nav className="mt-6 flex flex-1 flex-col gap-5 overflow-y-auto">
+          <div className="flex-1 overflow-y-auto px-3 py-4">
+            <nav className="flex flex-col gap-5">
             {NAV.map((section) => (
               <div key={section.label}>
                 {!collapsed ? (
@@ -146,8 +151,9 @@ export function AppShell() {
               </div>
             ))}
           </nav>
+          </div>
 
-          <div className="mt-3">
+          <div className="relative shrink-0 p-3 before:absolute before:inset-x-3 before:top-0 before:h-px before:bg-border">
             {!collapsed ? (
               <div className="rounded-[14px] border border-border bg-surface-2/50 p-3">
                 <div className="flex items-center gap-2 text-xs">
@@ -179,68 +185,67 @@ export function AppShell() {
           </div>
         </aside>
 
-        <main className="min-w-0 flex-1">
-          <div className="glass sticky top-3 z-30 flex items-center gap-2 rounded-[16px] p-2 md:top-5">
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-[var(--input-bg)] px-3 text-sm text-faint transition-colors hover:border-border-strong md:max-w-md"
-            >
-              <Search className="size-4 shrink-0" />
-              <span className="truncate">Поиск и действия</span>
-              <span className="ml-auto hidden rounded border border-border px-1.5 py-0.5 text-[10px] sm:block">
-                ⌘K
-              </span>
-            </button>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="z-30">
+            <div className="flex items-center gap-2 px-4 py-2 md:px-8">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-[var(--input-bg)] px-3 text-sm text-faint transition-colors hover:border-border-strong md:max-w-md"
+              >
+                <Search className="size-4 shrink-0" />
+                <span className="truncate">Поиск и действия</span>
+                <span className="ml-auto hidden rounded border border-border px-1.5 py-0.5 text-[10px] sm:block">
+                  ⌘K
+                </span>
+              </button>
 
-            <div className="ml-auto flex items-center gap-1">
-              <div className="mr-1 hidden text-right text-[11px] leading-tight text-faint xl:block">
-                <div>последний бекап</div>
-                <div className="text-muted">
-                  {data?.lastBackup ? formatRelative(data.lastBackup) : "—"}
+              <div className="ml-auto flex h-11 items-center gap-1.5 rounded-full border border-border bg-surface-2/60 p-1 pl-4 backdrop-blur-xl">
+                <div className="mr-1 hidden items-center gap-2 xl:flex">
+                  <div className="text-right text-[11px] leading-tight text-faint">
+                    <div>последний бекап</div>
+                    <div className="text-muted">
+                      {data?.lastBackup ? formatRelative(data.lastBackup) : "—"}
+                    </div>
+                  </div>
+                  <span className="h-4 w-px bg-border" />
                 </div>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => reload.mutate()}
+                      disabled={reload.isPending}
+                    >
+                      <RefreshCw className={cn(reload.isPending && "animate-spin")} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Перечитать конфиг</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button variant="ghost" size="icon" onClick={toggle}>
+                      {resolved === "dark" ? <Sun /> : <Moon />}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Сменить тему</TooltipContent>
+                </Tooltip>
               </div>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => reload.mutate()}
-                    disabled={reload.isPending}
-                  >
-                    <RefreshCw className={cn(reload.isPending && "animate-spin")} />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Перечитать конфиг</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" onClick={toggle}>
-                    {resolved === "dark" ? <Sun /> : <Moon />}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Сменить тему</TooltipContent>
-              </Tooltip>
-              <Button asChild size="sm" className="ml-1">
-                <NavLink to="/tasks/new">
-                  <Plus />
-                  <span className="hidden sm:inline">Задача</span>
-                </NavLink>
-              </Button>
             </div>
-          </div>
+          </header>
 
-          {data && attention > 0 ? (
-            <div className="mt-3 text-xs text-faint">
-              {attention} {plural(attention, "задача требует", "задачи требуют", "задач требуют")}{" "}
-              внимания
-            </div>
-          ) : null}
+          <main className="flex-1 px-4 py-6 md:px-8 md:py-8">
+            {data && attention > 0 ? (
+              <div className="mb-4 text-xs text-faint">
+                {attention} {plural(attention, "задача требует", "задачи требуют", "задач требуют")}{" "}
+                внимания
+              </div>
+            ) : null}
 
-          <div className="mt-4 pb-10">
             <Outlet />
-          </div>
-        </main>
+          </main>
+        </div>
       </div>
     </div>
   );

@@ -1,21 +1,21 @@
 import * as React from "react";
-import * as ProgressPrimitive from "@radix-ui/react-progress";
+import { Progress as ProgressPrimitive } from "@base-ui/react/progress";
 
 import { cn } from "@/lib/utils";
 
 export const Progress = React.forwardRef<
-  React.ElementRef<typeof ProgressPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof ProgressPrimitive.Root>
->(({ className, value, ...props }, ref) => (
+  HTMLDivElement,
+  Omit<ProgressPrimitive.Root.Props, "value"> & { value?: number | null }
+>(({ className, value = null, ...props }, ref) => (
   <ProgressPrimitive.Root
     ref={ref}
+    value={value}
     className={cn("relative h-1.5 w-full overflow-hidden rounded-full bg-surface-2", className)}
     {...props}
   >
-    <ProgressPrimitive.Indicator
-      className="h-full w-full flex-1 rounded-full bg-accent transition-transform"
-      style={{ transform: `translateX(-${100 - (value ?? 0)}%)` }}
-    />
+    <ProgressPrimitive.Track className="h-full w-full">
+      <ProgressPrimitive.Indicator className="h-full rounded-full bg-accent transition-[width]" />
+    </ProgressPrimitive.Track>
   </ProgressPrimitive.Root>
 ));
 Progress.displayName = "Progress";

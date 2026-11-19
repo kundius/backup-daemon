@@ -464,7 +464,15 @@ export function TaskEditorPage() {
                 />
               </Field>
               <Field label="Тип" error={error("type")}>
-                <Select value={draft.type} onValueChange={(value) => changeType(value as Task["type"])}>
+                <Select
+                  items={[
+                    { value: "files", label: "Файлы" },
+                    { value: "mysql", label: "MySQL" },
+                    { value: "s3", label: "Облачное хранилище" },
+                  ]}
+                  value={draft.type}
+                  onValueChange={(value) => changeType((value ?? "files") as Task["type"])}
+                >
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
@@ -481,8 +489,9 @@ export function TaskEditorPage() {
                 hint={clientOptions.length ? undefined : `нет клиентов типа ${expectedType}`}
               >
                 <Select
+                  items={clientOptions.map(([key]) => ({ value: key, label: key }))}
                   value={draft.client}
-                  onValueChange={(value) => setDraft({ ...draft, client: value })}
+                  onValueChange={(value) => setDraft({ ...draft, client: value ?? "" })}
                 >
                   <SelectTrigger>
                     <SelectValue placeholder="Выберите клиента" />

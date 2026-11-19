@@ -26,7 +26,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
-        <TooltipProvider delayDuration={300}>
+        <TooltipProvider delay={300}>
           <BrowserRouter>
             <App />
           </BrowserRouter>
