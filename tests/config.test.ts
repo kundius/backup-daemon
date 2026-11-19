@@ -78,14 +78,15 @@ describe("конфиг", () => {
     expect(ctx.tasks[0].s3.weekly?.keep).toBe(2);
   });
 
-  it("облачное хранилище не принимает keep", () => {
+  it("облачное хранилище принимает keep", () => {
     write({
       tasks: tasks.replace(
         'weekly: {at: "sat 01:00"}',
         'weekly: {at: "sat 01:00", keep: 3}',
       ),
     });
-    expect(() => loadContext(dir)).toThrow(ConfigError);
+    const ctx = loadContext(dir);
+    expect(ctx.tasks[1].local.weekly?.keep).toBe(3);
   });
 
   it("s3 без local запрещён", () => {

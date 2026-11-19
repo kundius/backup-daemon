@@ -295,19 +295,39 @@ describe("local/mysql", () => {
 });
 
 describe("local/s3 (зеркало)", () => {
-  it("rclone sync тянет бакет в локальное зеркало", async () => {
+  it("синкает облако и публикует hardlink-снимок", async () => {
+    const t = task("site1-mirror");
     const result = await execute(
       config,
-      task("site1-mirror"),
+      t,
       "local",
       target(),
       new Date("2026-11-18T03:30:00Z"),
     );
-    expect(result).toBe("локальное зеркало обновлено");
-    const [argv, options] = runMock.mock.calls[0];
-    expect(argv.slice(0, 3)).toEqual(["rclone", "sync", ":s3:cloud-bucket/site"]);
-    expect(argv[3]).toBe(mirrorRoot(fixture.localRoot, task("site1-mirror")));
-    expect(options?.env?.RCLONE_S3_REGION).toBe("ru-1");
+    expect(result).toBe("daily/2026-11-18");
+
+    const [syncArgv, syncOptions] = runMock.mock.calls[0];
+    expect(syncArgv.slice(0, 3)).toEqual(["rclone", "sync", ":s3:cloud-bucket/site"]);
+    expect(syncArgv[3]).toBe(mirrorRoot(fixture.localRoot, t));
+    expect(syncOptions?.env?.RCLONE_S3_REGION).toBe("ru-1");
+
+    const snapshot = runMock.mock.calls[1][0];
+    expect(snapshot[0]).toBe("rsync");
+    expect(snapshot).toContain(`--link-dest=${mirrorRoot(fixture.localRoot, t)}`);
+
+    const final = path.join(taskRoot(fixture.localRoot, t), "daily", "2026-11-18");
+    expect(fs.existsSync(path.join(final, "file.txt"))).toBe(true);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(final, "meta.json"), "utf8")),
+    ).toMatchObject({ kind: "mirror", base: "mirror" });
+  });
+
+  it("чистит старые снимки по keep", async () => {
+    const t = task("site1-mirror");
+    await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, t, "local", target("daily", 1), new Date("2026-11-19T03:30:00Z"));
+    const daily = path.join(taskRoot(fixture.localRoot, t), "daily");
+    expect(fs.readdirSync(daily)).toEqual(["2026-11-19"]);
   });
 });
 
@@ -346,8 +366,12 @@ describe("s3/files", () => {
     );
     expect(result).toMatch(/2026-11-18\.tar\.gz из снимка daily\/2026-11-18/);
 
+    const packing = runMock.mock.calls
+      .map((call) => call[0])
+      .find((argv) => argv[0] === "tar");
+    expect(packing?.slice(0, 2)).toEqual(["tar", "-czf"]);
+
     const commands = runMock.mock.calls.map((call) => call[0].slice(0, 2).join(" "));
-    expect(commands).toContain("tar -czf");
     expect(commands).toContain("rclone copyto");
     const deletions = runMock.mock.calls
       .map((call) => call[0])
@@ -417,23 +441,36 @@ describe("s3/mysql", () => {
 });
 
 describe("s3/s3 (зеркало в S3)", () => {
-  it("без локального зеркала — ошибка", async () => {
+  it("без локальных снимков — ошибка", async () => {
     await expect(
       execute(config, task("site1-mirror"), "s3", target(), new Date("2026-11-18T03:30:00Z")),
-    ).rejects.toThrow(/нет локального зеркала/);
+    ).rejects.toThrow(/нет локальных снимков/);
   });
 
-  it("синхронизирует зеркало в S3", async () => {
-    fs.mkdirSync(mirrorRoot(fixture.localRoot, task("site1-mirror")), { recursive: true });
+  it("упаковывает снимок зеркала и загружает архив", async () => {
+    const t = task("site1-mirror");
+    await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
+    runMock.mockReset();
+    runMock.mockImplementation(async (argv: string[]) => {
+      if (argv[1] === "lsjson") return { stdout: Buffer.from("[]"), stderr: Buffer.alloc(0) };
+      return OK;
+    });
+
     const result = await execute(
       config,
-      task("site1-mirror"),
+      t,
       "s3",
-      target(),
+      target("daily", 1),
       new Date("2026-11-18T03:30:00Z"),
     );
-    expect(result).toBe("зеркало загружено в S3");
-    expect(runMock.mock.calls[0][0][1]).toBe("sync");
+    expect(result).toMatch(/2026-11-18\.tar\.gz из снимка daily\/2026-11-18/);
+
+    const packing = runMock.mock.calls.find((call) => call[0][0] === "tar");
+    expect(packing?.[0]).toContain("tar");
+    expect(packing?.[0]).toContain("-C");
+
+    const copy = runMock.mock.calls.find((call) => call[0][1] === "copyto");
+    expect(copy?.[0][3]).toMatch(/2026-11-18\.tar\.gz$/);
   });
 });
 

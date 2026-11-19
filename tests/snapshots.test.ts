@@ -63,6 +63,16 @@ describe("снимки", () => {
     ).toEqual(["2026-11-11", "2026-11-12"]);
   });
 
+  it("при одинаковом createdAt выигрывает более свежая метка", () => {
+    const same = new Date("2026-11-19T03:30:00");
+    make("daily", "2026-11-18", same);
+    make("daily", "2026-11-19", same);
+    expect(listSnapshots(root, "daily").map((snap) => snap.stamp)).toEqual([
+      "2026-11-19",
+      "2026-11-18",
+    ]);
+  });
+
   it("prune не трогает другие частоты", () => {
     make("daily", "2026-11-12", new Date("2026-11-12T03:30:00"));
     make("weekly", "2026-W45", new Date("2026-11-08T04:00:00"));

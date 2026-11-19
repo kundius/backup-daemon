@@ -55,7 +55,6 @@ export function buildJobs(config: LoadedConfig): Job[] {
   const jobs: Job[] = [];
   for (const task of config.tasks) {
     if (!task.enabled) continue;
-    const mirror = task.type === "s3";
     for (const side of ["local", "s3"] as const) {
       for (const freq of FREQS) {
         const opts = task[side][freq];
@@ -68,7 +67,7 @@ export function buildJobs(config: LoadedConfig): Job[] {
             freq,
             at,
             schedule: parseAt(freq, at),
-            keep: mirror ? undefined : (opts.keep ?? config.settings.keep_defaults[freq]),
+            keep: opts.keep ?? config.settings.keep_defaults[freq],
           },
           key: `${task.name}/${side}/${freq}`,
         });

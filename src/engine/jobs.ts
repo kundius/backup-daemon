@@ -262,11 +262,11 @@ async function localMysql(
   return `${target.freq}/${stamp}`;
 }
 
-async function mirrorPull(
+async function localMirror(
   config: LoadedConfig,
   task: Task,
-  _target: Target,
-  _slot: Date,
+  target: Target,
+  slot: Date,
   hooks: Hooks,
 ): Promise<string> {
   const client = config.clients[task.client] as S3Client;
@@ -277,7 +277,27 @@ async function mirrorPull(
     ["rclone", "sync", sourceRemote(client), dest, ...rcloneSyncOptions(config)],
     { env: rcloneEnv(client) },
   );
-  return "локальное зеркало обновлено";
+
+  const { root, final, partial, stamp } = prepare(config, task, target, slot);
+  hooks.progress?.("snapshot");
+  await runAsync(
+    [
+      "rsync",
+      "-a",
+      "--numeric-ids",
+      `--link-dest=${dest}`,
+      `${dest}/`,
+      `${partial}/`,
+    ],
+    { okCodes: [0, 24] },
+  );
+  publish(partial, final, {
+    kind: "mirror",
+    source: sourceRemote(client),
+    base: "mirror",
+  });
+  prune(root, target.freq, target.keep ?? 1);
+  return `${target.freq}/${stamp}`;
 }
 
 async function uploadFile(
@@ -328,7 +348,7 @@ async function pruneRemote(
   }
 }
 
-async function uploadFiles(
+async function uploadArchive(
   config: LoadedConfig,
   task: Task,
   target: Target,
@@ -398,33 +418,6 @@ async function uploadMysql(
   return `${stamp}.sql.gz из снимка ${snapshot.freq}/${snapshot.stamp}`;
 }
 
-async function mirrorPush(
-  config: LoadedConfig,
-  task: Task,
-  _target: Target,
-  _slot: Date,
-  hooks: Hooks,
-): Promise<string> {
-  const source = mirrorRoot(pathsOf(config.settings).localRoot, task);
-  if (!fs.existsSync(source)) {
-    throw new JobError("нет локального зеркала, сначала выполните local-задачу");
-  }
-  const target = config.settings.s3_target;
-  if (!target) throw new JobError("в settings.yaml нет s3_target");
-  hooks.progress?.("sync");
-  await runAsync(
-    [
-      "rclone",
-      "sync",
-      source,
-      targetRemote(config, task.client, task.name, "mirror"),
-      ...rcloneSyncOptions(config),
-    ],
-    { env: rcloneEnv(target) },
-  );
-  return "зеркало загружено в S3";
-}
-
 type Handler = (
   config: LoadedConfig,
   task: Task,
@@ -436,10 +429,10 @@ type Handler = (
 const HANDLERS: Record<string, Handler> = {
   "local/files": localFiles,
   "local/mysql": localMysql,
-  "local/s3": mirrorPull,
-  "s3/files": uploadFiles,
+  "local/s3": localMirror,
+  "s3/files": uploadArchive,
   "s3/mysql": uploadMysql,
-  "s3/s3": mirrorPush,
+  "s3/s3": uploadArchive,
 };
 
 export function execute(

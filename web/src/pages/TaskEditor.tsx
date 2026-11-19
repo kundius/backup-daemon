@@ -75,14 +75,10 @@ function validateDraft(
     push("s3", "сторона S3 требует HDD: копия в S3 загружается из локального снимка");
   if (s3Freqs.length && !s3Available) push("s3", "в settings.yaml не задан s3_target");
 
-  const mirror = draft.type === "s3";
   for (const side of ["local", "s3"] as const) {
     for (const freq of FREQS) {
       const opts = draft[side][freq];
       if (!opts) continue;
-      if (mirror && opts.keep !== undefined) {
-        push(`${side}.${freq}.keep`, "для облачного хранилища версии не хранятся");
-      }
       if (opts.keep !== undefined && opts.keep < 1) {
         push(`${side}.${freq}.keep`, "минимум 1 копия");
       }
@@ -122,14 +118,12 @@ function SideEditor({
   draft,
   onChange,
   errors,
-  mirror,
   defaults,
 }: {
   side: "local" | "s3";
   draft: Task;
   onChange: (task: Task) => void;
   errors: (path: string) => string | undefined;
-  mirror: boolean;
   defaults: Record<Freq, number>;
 }) {
   const value = draft[side];
@@ -157,7 +151,6 @@ function SideEditor({
             {side === "local" ? "копия на локальный диск" : "загрузка в холодное хранилище"}
           </div>
         </div>
-        {mirror ? <span className="text-[10px] uppercase tracking-wider text-faint">без версий</span> : null}
       </div>
 
       <div className="mt-3 space-y-2">
@@ -183,25 +176,23 @@ function SideEditor({
                       onChange={(event) => update(freq, { at: event.target.value })}
                     />
                   </Field>
-                  {!mirror ? (
-                    <Field
-                      label="Хранить копий"
-                      error={errors(`${side}.${freq}.keep`)}
-                      hint={`по умолчанию ${defaults[freq]}`}
-                    >
-                      <Input
-                        type="number"
-                        min={1}
-                        value={opts.keep ?? ""}
-                        placeholder={String(defaults[freq])}
-                        onChange={(event) =>
-                          update(freq, {
-                            keep: event.target.value ? Number(event.target.value) : undefined,
-                          })
-                        }
-                      />
-                    </Field>
-                  ) : null}
+                  <Field
+                    label="Хранить копий"
+                    error={errors(`${side}.${freq}.keep`)}
+                    hint={`по умолчанию ${defaults[freq]}`}
+                  >
+                    <Input
+                      type="number"
+                      min={1}
+                      value={opts.keep ?? ""}
+                      placeholder={String(defaults[freq])}
+                      onChange={(event) =>
+                        update(freq, {
+                          keep: event.target.value ? Number(event.target.value) : undefined,
+                        })
+                      }
+                    />
+                  </Field>
                 </div>
               ) : null}
             </div>
@@ -594,7 +585,6 @@ export function TaskEditorPage() {
                 draft={draft}
                 onChange={setDraft}
                 errors={error}
-                mirror={mirror}
                 defaults={defaults}
               />
               <SideEditor
@@ -602,7 +592,6 @@ export function TaskEditorPage() {
                 draft={draft}
                 onChange={setDraft}
                 errors={error}
-                mirror={mirror}
                 defaults={defaults}
               />
             </div>

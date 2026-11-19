@@ -54,7 +54,11 @@ export function listSnapshots(taskRoot: string, freq?: Freq): Snapshot[] {
       });
     }
   }
-  return found.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  return found.sort(
+    (a, b) =>
+      b.createdAt.getTime() - a.createdAt.getTime() ||
+      b.stamp.localeCompare(a.stamp),
+  );
 }
 
 export function latestSnapshot(

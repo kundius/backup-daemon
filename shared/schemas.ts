@@ -319,15 +319,11 @@ export function validateTasksDoc(
       push("s3", "задан s3, но в settings.yaml нет s3_target");
     }
 
-    const mirror = task.type === "s3";
     for (const side of ["local", "s3"] as const) {
       for (const [freq, opts] of Object.entries(task[side])) {
         const field = `${side}.${freq}`;
         if (!(FREQS as readonly string[]).includes(freq)) continue;
         const typedFreq = freq as Freq;
-        if (mirror && opts.keep !== undefined) {
-          push(field, "для облачного хранилища keep не применяется, версий нет");
-        }
         try {
           parseAt(typedFreq, opts.at ?? DEFAULT_AT[typedFreq]);
         } catch (error) {

@@ -56,7 +56,7 @@ describe("построение задач", () => {
     expect(jobs[1].target.at).toBe("sun 03:00");
   });
 
-  it("копии облака не имеют keep", () => {
+  it("keep по умолчанию применяется и к облаку", () => {
     const base = config();
     base.tasks = [
       {
@@ -70,6 +70,6 @@ describe("построение задач", () => {
       },
     ];
     const jobs = buildJobs(base);
-    expect(jobs.every((job) => job.target.keep === undefined)).toBe(true);
+    expect(jobs.map((job) => job.target.keep)).toEqual([4, 4]);
   });
 });
