@@ -51,7 +51,7 @@ export function Dashboard() {
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
 
-  const jobs = data?.jobs ?? [];
+  const jobs = useMemo(() => data?.jobs ?? [], [data]);
   const problems = jobs.filter(isProblem);
 
   const nextRuns = useMemo(

@@ -48,4 +48,10 @@ describe("имена объектов в S3", () => {
       ":s3:b/pre/site/weekly",
     );
   });
+
+  it("группирует объекты по клиенту", () => {
+    expect(
+      targetRemote(config(), "u12345", "site1-ru-files", "monthly"),
+    ).toBe(":s3:b/pre/u12345/site1-ru-files/monthly");
+  });
 });

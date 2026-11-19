@@ -19,6 +19,7 @@ import type {
 } from "../../shared/schemas.ts";
 import { pathsOf, type LoadedConfig } from "../config/load.ts";
 import { secret } from "../config/secrets.ts";
+import { mirrorRoot, taskRoot } from "./paths.ts";
 import { cleanPartials, latestSnapshot, prune, publish } from "./snapshots.ts";
 import {
   JobError,
@@ -143,7 +144,7 @@ function rcloneSyncOptions(config: LoadedConfig): string[] {
 
 function prepare(config: LoadedConfig, task: Task, target: Target, slot: Date) {
   const { localRoot } = pathsOf(config.settings);
-  const root = path.join(localRoot, task.name);
+  const root = taskRoot(localRoot, task);
   const freqDir = path.join(root, target.freq);
   fs.mkdirSync(freqDir, { recursive: true });
   cleanPartials(freqDir);
@@ -269,7 +270,7 @@ async function mirrorPull(
   hooks: Hooks,
 ): Promise<string> {
   const client = config.clients[task.client] as S3Client;
-  const dest = path.join(pathsOf(config.settings).localRoot, task.name, "mirror");
+  const dest = mirrorRoot(pathsOf(config.settings).localRoot, task);
   fs.mkdirSync(dest, { recursive: true });
   hooks.progress?.("sync");
   await runAsync(
@@ -294,20 +295,20 @@ async function uploadFile(
 
 async function pruneRemote(
   config: LoadedConfig,
-  taskName: string,
+  task: Task,
   freq: Freq,
   keep: number | undefined,
 ): Promise<void> {
   if (!keep) return;
   const target = config.settings.s3_target;
   if (!target) return;
-  const folder = targetRemote(config, taskName, freq);
+  const folder = targetRemote(config, task.client, task.name, freq);
   const env = rcloneEnv(target);
   const listing = await runAsync(
     ["rclone", "lsjson", folder, "--files-only", ...RCLONE_NET],
     { env, okCodes: [0, 3] },
   );
-  let items: Array<{ Name: string }> = [];
+  let items: Array<{ Name: string }>;
   try {
     items = JSON.parse(listing.stdout.toString("utf8") || "[]") as Array<{
       Name: string;
@@ -335,7 +336,7 @@ async function uploadFiles(
   hooks: Hooks,
 ): Promise<string> {
   const { localRoot, tmpDir } = pathsOf(config.settings);
-  const snapshot = latestSnapshot(path.join(localRoot, task.name));
+  const snapshot = latestSnapshot(taskRoot(localRoot, task));
   if (!snapshot) throw new JobError("нет локальных снимков для загрузки");
 
   const stamp = slotStamp(target.freq, slot);
@@ -353,13 +354,19 @@ async function uploadFiles(
     await uploadFile(
       config,
       archive,
-      targetRemote(config, task.name, target.freq, `${stamp}.tar.gz`),
+      targetRemote(
+        config,
+        task.client,
+        task.name,
+        target.freq,
+        `${stamp}.tar.gz`,
+      ),
     );
   } finally {
     fs.rmSync(archive, { force: true });
   }
   hooks.progress?.("prune");
-  await pruneRemote(config, task.name, target.freq, target.keep);
+  await pruneRemote(config, task, target.freq, target.keep);
   return `${stamp}.tar.gz из снимка ${snapshot.freq}/${snapshot.stamp}`;
 }
 
@@ -371,17 +378,23 @@ async function uploadMysql(
   hooks: Hooks,
 ): Promise<string> {
   const { localRoot } = pathsOf(config.settings);
-  const snapshot = latestSnapshot(path.join(localRoot, task.name));
+  const snapshot = latestSnapshot(taskRoot(localRoot, task));
   if (!snapshot) throw new JobError("нет локальных снимков для загрузки");
   const stamp = slotStamp(target.freq, slot);
   hooks.progress?.("upload");
   await uploadFile(
     config,
     path.join(snapshot.path, DUMP_FILE),
-    targetRemote(config, task.name, target.freq, `${stamp}.sql.gz`),
+    targetRemote(
+      config,
+      task.client,
+      task.name,
+      target.freq,
+      `${stamp}.sql.gz`,
+    ),
   );
   hooks.progress?.("prune");
-  await pruneRemote(config, task.name, target.freq, target.keep);
+  await pruneRemote(config, task, target.freq, target.keep);
   return `${stamp}.sql.gz из снимка ${snapshot.freq}/${snapshot.stamp}`;
 }
 
@@ -392,7 +405,7 @@ async function mirrorPush(
   _slot: Date,
   hooks: Hooks,
 ): Promise<string> {
-  const source = path.join(pathsOf(config.settings).localRoot, task.name, "mirror");
+  const source = mirrorRoot(pathsOf(config.settings).localRoot, task);
   if (!fs.existsSync(source)) {
     throw new JobError("нет локального зеркала, сначала выполните local-задачу");
   }
@@ -404,7 +417,7 @@ async function mirrorPush(
       "rclone",
       "sync",
       source,
-      targetRemote(config, task.name, "mirror"),
+      targetRemote(config, task.client, task.name, "mirror"),
       ...rcloneSyncOptions(config),
     ],
     { env: rcloneEnv(target) },

@@ -22,6 +22,7 @@ export function acquireLock(file: string): () => void {
       if (pid && alive(pid)) {
         throw new Error(
           `уже запущен другой экземпляр (pid ${pid}). Остановите его или удалите ${file}`,
+          { cause: error },
         );
       }
       fs.rmSync(file, { force: true });

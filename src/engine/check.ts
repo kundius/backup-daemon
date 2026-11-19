@@ -78,7 +78,7 @@ export async function checkClient(
 
   try {
     const script = `for t in ${TOOLS.join(" ")}; do command -v $t >/dev/null 2>&1 || echo missing:$t; done`;
-    const result = await runAsync(sshArgv(client, shellQuote([script])));
+    const result = await runAsync(sshArgv(client, script));
     const missing = result.stdout
       .toString("utf8")
       .split("\n")

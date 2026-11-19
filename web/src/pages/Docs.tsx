@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -10,11 +10,8 @@ import { cn } from "@/lib/utils";
 
 export function DocsPage() {
   const docs = useDocs();
-  const [selected, setSelected] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!selected && docs.data?.docs.length) setSelected(docs.data.docs[0].name);
-  }, [docs.data, selected]);
+  const [chosen, setSelected] = useState<string | null>(null);
+  const selected = chosen ?? docs.data?.docs[0]?.name ?? null;
 
   const doc = useDoc(selected);
 

@@ -70,6 +70,33 @@ export interface SecretsResponse {
   unused: string[];
 }
 
+export interface SshKeyInfo {
+  name: string;
+  path: string;
+  absPath: string;
+  publicKey: string | null;
+  fingerprint: string | null;
+  modifiedAt: string | null;
+}
+
+export interface SshKeysResponse {
+  dir: string;
+  absDir: string;
+  rootDir: string;
+  sshKeygen: boolean;
+  keys: SshKeyInfo[];
+  other: SshKeyInfo[];
+}
+
+export interface CreatedSshKey {
+  name: string;
+  path: string;
+  absPath: string;
+  publicKey: string;
+  fingerprint: string | null;
+  authorizedKeysLine: string;
+}
+
 export interface SafeSettings {
   bandwidth_limit_mbit: number | null;
   max_parallel: number;
@@ -212,6 +239,9 @@ export const api = {
       secretsRevision,
     }),
   secrets: () => request<SecretsResponse>("GET", "/api/secrets"),
+  keys: () => request<SshKeysResponse>("GET", "/api/keys"),
+  createKey: (input: { name?: string; client?: string }) =>
+    request<CreatedSshKey>("POST", "/api/keys", input),
   setSecret: (name: string, value: string, revision?: string) =>
     request<{ ok: boolean; revision: string }>(
       "PUT",

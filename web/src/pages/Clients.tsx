@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import { EmptyState, PageHeader } from "@/components/PageHeader";
 import { ErrorList, Field } from "@/components/form";
+import { KeyField } from "@/components/KeyField";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -28,7 +29,7 @@ type Draft = { name: string; client: Client };
 
 function blank(kind: "ssh" | "s3"): Client {
   return kind === "ssh"
-    ? { type: "ssh", host: "", port: 22, user: "", ssh_key: "~/.ssh/backup_all" }
+    ? { type: "ssh", host: "", port: 22, user: "", ssh_key: "" }
     : {
         type: "s3",
         endpoint: "",
@@ -167,6 +168,8 @@ function ClientForm({
       active = false;
       clearTimeout(timer);
     };
+  // запрос только при смене содержимого (candidateKey), не при каждом новом объекте
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, candidateKey, draft.name]);
 
   const local = validate(draft, clients, Boolean(existing), {
@@ -274,9 +277,13 @@ function ClientForm({
             </Field>
             <Field label="Тип">
               <Select
+                items={[
+                  { value: "ssh", label: "Сервер по SSH" },
+                  { value: "s3", label: "Облачное хранилище" },
+                ]}
                 value={client.type}
                 onValueChange={(value) => {
-                  const next = blank(value as "ssh" | "s3");
+                  const next = blank((value ?? "ssh") as "ssh" | "s3");
                   if (next.type === "s3") {
                     next.access_key_env = clientSecretName(draft.name, "key");
                     next.secret_key_env = clientSecretName(draft.name, "secret");
@@ -327,13 +334,18 @@ function ClientForm({
                   placeholder="u12345"
                 />
               </Field>
-              <Field label="Ключ SSH" error={error("ssh_key")} hint="путь на этой машине">
-                <Input
+              <Field
+                label="Ключ SSH"
+                error={error("ssh_key")}
+                hint="путь на этой машине"
+                className="sm:col-span-2"
+              >
+                <KeyField
                   value={client.ssh_key}
-                  onChange={(event) =>
-                    setDraft({ ...draft, client: { ...client, ssh_key: event.target.value } })
+                  onChange={(value) =>
+                    setDraft({ ...draft, client: { ...client, ssh_key: value } })
                   }
-                  placeholder="~/.ssh/backup_all"
+                  clientName={draft.name}
                 />
               </Field>
             </div>

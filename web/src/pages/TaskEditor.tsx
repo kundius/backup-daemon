@@ -306,6 +306,8 @@ export function TaskEditorPage() {
       active = false;
       clearTimeout(timer);
     };
+  // запрос только при смене содержимого (candidateKey), не при каждом новом объекте
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [candidateKey, index]);
 
   const passwordSet = secretIsSet(secretsQuery.data, passwordName);

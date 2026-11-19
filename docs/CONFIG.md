@@ -43,7 +43,7 @@ telegram:
 
 | Поле | Значение |
 |---|---|
-| `local_root` | Корень локальных снимков на HDD. Обязательное |
+| `local_root` | Корень локальных снимков на HDD. Внутри — каталоги клиентов и их задач. Обязательное |
 | `tmp_dir` | Временные архивы перед загрузкой в S3. По умолчанию `<local_root>/.tmp` |
 | `state_dir` | Состояние, логи и история конфигов. По умолчанию `state/` в проекте |
 | `bandwidth_limit_mbit` | Общий лимит сети в Мбит/с. Применяется к rsync, rclone и потоку дампа |
@@ -68,7 +68,7 @@ clients:
     host: site1.example.com
     port: 22
     user: u12345
-    ssh_key: ~/.ssh/backup_all
+    ssh_key: ~/.ssh/backups/site1
 
   legacy-cloud:
     type: s3
@@ -82,6 +82,10 @@ clients:
 ```
 
 Клиент SSH используется задачами `files` и `mysql`. Клиент S3 — задачей `s3`.
+
+Имя клиента становится каталогом в `local_root` и сегментом пути в S3, поэтому допускает только латиницу, цифры, `-` и `_`.
+
+Поле `ssh_key` — путь к приватному ключу без парольной фразы. В форме клиента его можно не вписывать вручную: кнопки «Выбрать» и «Создать» рядом с полем показывают ключи из `~/.ssh/backups` и создают новый `ed25519`.
 
 Ключи доступа и пароли не пишутся в YAML: только имена переменных окружения из `.env`.
 
@@ -246,23 +250,25 @@ TG_BOT_TOKEN=токен
 
 ```
 <local_root>/
-  site1-files/
-    daily/2026-11-17/          # файлы
-    weekly/2026-W46/
-  site1-db/
-    daily/2026-11-17/dump.sql.gz
-    weekly/2026-W46/dump.sql.gz
-  legacy-media/
-    mirror/                    # актуальная копия облака
+  site1-host/                  # клиент
+    site1-files/               # задачи клиента
+      daily/2026-11-17/        # файлы
+      weekly/2026-W46/
+    site1-db/
+      daily/2026-11-17/dump.sql.gz
+      weekly/2026-W46/dump.sql.gz
+  legacy-cloud/
+    legacy-media/
+      mirror/                  # актуальная копия облака
 ```
 
 В S3:
 
 ```
 <bucket>/<prefix>/
-  site1-files/weekly/2026-W46.tar.gz
-  site1-db/weekly/2026-W46.sql.gz
-  legacy-media/mirror/...
+  site1-host/site1-files/weekly/2026-W46.tar.gz
+  site1-host/site1-db/weekly/2026-W46.sql.gz
+  legacy-cloud/legacy-media/mirror/...
 ```
 
 Служебные данные: `state/state.json` (статусы и история запусков), `state/backup.log`, `state/config-history/` (последние 50 версий конфигов).
@@ -271,4 +277,4 @@ TG_BOT_TOKEN=токен
 
 - Файлы: `tar -xzf 2026-W46.tar.gz` или `rsync -a <снимок>/ <каталог>/` с HDD.
 - MySQL: `gunzip -c dump.sql.gz | mysql -u <user> -p <база>`.
-- Зеркало облака: `rclone copy <local_root>/legacy-media/mirror/ :s3:<bucket>`.
+- Зеркало облака: `rclone copy <local_root>/legacy-cloud/legacy-media/mirror/ :s3:<bucket>`.

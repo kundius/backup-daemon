@@ -137,6 +137,24 @@ export function useSecrets() {
   });
 }
 
+export function useSshKeys() {
+  return useQuery({
+    queryKey: ["keys"],
+    queryFn: api.keys,
+    staleTime: 30000,
+  });
+}
+
+export function useCreateSshKey() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { name?: string; client?: string }) => api.createKey(input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["keys"] });
+    },
+  });
+}
+
 export function useSetSecret() {
   const client = useQueryClient();
   return useMutation({

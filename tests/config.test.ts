@@ -103,6 +103,14 @@ describe("конфиг", () => {
     expect(() => loadContext(dir)).toThrow(ConfigError);
   });
 
+  it("имя клиента используется как каталог", () => {
+    write({
+      clients: clients.replace("  site1:", "  site/1:"),
+      tasks: tasks.replace("client: site1", "client: site/1"),
+    });
+    expect(() => loadContext(dir)).toThrow(ConfigError);
+  });
+
   it("время должно быть строкой", () => {
     write({ tasks: tasks.replace('{at: "03:30"}', "{at: 930}") });
     expect(() => loadContext(dir)).toThrow(ConfigError);

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 
 import { FREQS, type Freq } from "../../shared/schedule.ts";
 import type { Task } from "../../shared/schemas.ts";
@@ -8,6 +8,16 @@ import { PROJECT_DIR, pathsOf, type LoadedConfig } from "../config/load.ts";
 import { secrets } from "../config/secrets.ts";
 import type { ConfigStore } from "../config/store.ts";
 import { checkClient } from "../engine/check.ts";
+import {
+  createKey,
+  KeyError,
+  keysDir,
+  listKeys,
+  prettyPath,
+  sshDir,
+  sshKeygenAvailable,
+} from "../engine/keys.ts";
+import { taskRoot } from "../engine/paths.ts";
 import type { Scheduler, Side } from "../engine/scheduler.ts";
 import { listSnapshots } from "../engine/snapshots.ts";
 import { readLogTail, type Level } from "../log.ts";
@@ -63,7 +73,7 @@ export function secretUsage(config: LoadedConfig): Map<string, string[]> {
 function snapshotsOf(config: LoadedConfig, name: string) {
   const task = config.tasks.find((item) => item.name === name);
   if (!task) return null;
-  const root = path.join(pathsOf(config.settings).localRoot, name);
+  const root = taskRoot(pathsOf(config.settings).localRoot, task);
   return listSnapshots(root).map((snap) => ({
     freq: snap.freq,
     stamp: snap.stamp,
@@ -96,7 +106,7 @@ export function createApi(deps: ApiDeps): Hono {
 
 
   type Outcome = { status: number; body: unknown };
-  const respond = (c: any, outcome: Outcome) =>
+  const respond = (c: Context, outcome: Outcome) =>
     c.json(outcome.body as never, outcome.status as 200);
 
   const saveConfig = (
@@ -482,6 +492,43 @@ export function createApi(deps: ApiDeps): Hono {
   });
 
   app.get("/api/frequencies", (c) => c.json({ frequencies: FREQS }));
+
+  app.get("/api/keys", async (c) => {
+    const [keys, other] = await Promise.all([
+      listKeys(keysDir()),
+      listKeys(sshDir()),
+    ]);
+    return c.json({
+      dir: prettyPath(keysDir()),
+      absDir: keysDir(),
+      rootDir: prettyPath(sshDir()),
+      sshKeygen: sshKeygenAvailable(),
+      keys,
+      other,
+    });
+  });
+
+  app.post("/api/keys", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: unknown;
+      client?: unknown;
+    };
+    try {
+      const created = await createKey({
+        name: typeof body.name === "string" ? body.name : undefined,
+        client: typeof body.client === "string" ? body.client : undefined,
+      });
+      return c.json(created);
+    } catch (error) {
+      if (error instanceof KeyError) {
+        return c.json({ error: error.message }, 422);
+      }
+      return c.json(
+        { error: (error as Error).message || "не удалось создать ключ" },
+        500,
+      );
+    }
+  });
 
   return app;
 }

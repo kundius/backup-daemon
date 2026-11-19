@@ -1,28 +1,26 @@
 import { z } from "zod";
 import { DEFAULT_AT, FREQS, ScheduleError, parseAt, type Freq } from "./schedule.ts";
 
-z.setErrorMap((issue, ctx) => {
-  switch (issue.code) {
-    case z.ZodIssueCode.invalid_type:
-      if (issue.received === "undefined" || issue.received === "null") {
-        return { message: "обязательное поле" };
-      }
-      return { message: `ожидается ${issue.expected}` };
-    case z.ZodIssueCode.too_small:
-      if (issue.type === "string") return { message: "не может быть пустым" };
-      if (issue.type === "array") return { message: `минимум ${issue.minimum} элементов` };
-      return { message: `минимум ${issue.minimum}` };
-    case z.ZodIssueCode.invalid_enum_value:
-      return { message: `допустимые значения: ${issue.options.join(", ")}` };
-    case z.ZodIssueCode.unrecognized_keys:
-      return { message: `неизвестные поля: ${issue.keys.join(", ")}` };
-    case z.ZodIssueCode.invalid_union_discriminator:
-      return { message: `допустимые значения: ${issue.options.join(", ")}` };
-    case z.ZodIssueCode.too_big:
-      return { message: `максимум ${issue.maximum}` };
-    default:
-      return { message: ctx.defaultError };
-  }
+z.config({
+  customError: (issue) => {
+    switch (issue.code) {
+      case "invalid_type":
+        if (issue.input === undefined || issue.input === null) return "обязательное поле";
+        return `ожидается ${issue.expected}`;
+      case "too_small":
+        if (issue.origin === "string") return "не может быть пустым";
+        if (issue.origin === "array") return `минимум ${issue.minimum} элементов`;
+        return `минимум ${issue.minimum}`;
+      case "invalid_value":
+        return `допустимые значения: ${issue.values.join(", ")}`;
+      case "unrecognized_keys":
+        return `неизвестные поля: ${issue.keys.join(", ")}`;
+      case "too_big":
+        return `максимум ${issue.maximum}`;
+      default:
+        return undefined;
+    }
+  },
 });
 
 export interface Issue {
@@ -187,7 +185,7 @@ const sideValueSchema = z
   .strict();
 
 const sideSchema = z
-  .record(z.enum(FREQS), sideValueSchema)
+  .partialRecord(z.enum(FREQS), sideValueSchema)
   .default({});
 
 const mysqlSchema = z
@@ -201,6 +199,7 @@ const mysqlSchema = z
   .strict();
 
 const TASK_NAME_RE = /^[A-Za-z0-9_-]+$/;
+const CLIENT_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
 export const taskSchema = z
   .object({
@@ -254,6 +253,11 @@ export function validateClientsDoc(
   for (const [name, client] of Object.entries(parsed.data.clients)) {
     if (!name.trim()) {
       issues.push({ path: `clients.${name}`, message: "пустое имя клиента" });
+    } else if (!CLIENT_NAME_RE.test(name)) {
+      issues.push({
+        path: `clients.${name}`,
+        message: "только латиница, цифры, - и _",
+      });
     }
     if (client.type === "ssh" && !client.ssh_key.trim()) {
       issues.push({

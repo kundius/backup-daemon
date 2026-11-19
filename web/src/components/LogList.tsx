@@ -59,7 +59,7 @@ function LogLine({ entry }: { entry: { line: string; level: string } }) {
   if (!match) {
     return <div className="whitespace-pre-wrap text-muted">{entry.line}</div>;
   }
-  const [, timestamp, level, message] = match;
+  const [, timestamp, , message] = match;
   const time = new Date(timestamp).toLocaleTimeString("ru-RU");
   return (
     <div className="flex gap-2 whitespace-pre-wrap py-0.5">

@@ -196,11 +196,11 @@ export class SecretsStore {
   }
 
   private ensureFresh(): void {
-    let stat: fs.Stats | null = null;
+    let stat: fs.Stats | undefined;
     try {
       stat = fs.statSync(this.file);
     } catch {
-      stat = null;
+      stat = undefined;
     }
     const mtimeMs = stat?.mtimeMs ?? 0;
     const size = stat?.size ?? -1;
@@ -208,8 +208,8 @@ export class SecretsStore {
   }
 
   private load(): void {
-    let text = "";
-    let stat: fs.Stats | null = null;
+    let text: string;
+    let stat: fs.Stats | undefined;
     try {
       text = fs.readFileSync(this.file, "utf8");
       stat = fs.statSync(this.file);
