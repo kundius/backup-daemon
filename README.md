@@ -81,7 +81,7 @@ state/backup.log                        # журнал
 state/config-history/                   # версии конфигов
 ```
 
-В S3: `<bucket>/<prefix>/<клиент>/<задача>/<частота>/<метка>.tar.gz|.sql.gz`.
+В S3: `<bucket>/<клиент>/<задача>/<частота>/<метка>.tar.gz|.sql.gz`.
 
 ## Разработка и тесты
 

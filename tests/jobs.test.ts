@@ -1,12 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { archivePattern, targetRemote } from "../src/engine/jobs.ts";
 import type { LoadedConfig } from "../src/config/load.ts";
 
+vi.mock("../src/config/secrets.ts", () => ({
+  hasSecret: () => true,
+  secret: (name: string) => ({ TARGET_BUCKET: "b" })[name] ?? `значение-${name}`,
+}));
+
 function config(): LoadedConfig {
   return {
     settings: {
-      local_root: "/mnt/hdd",
+      local_target: { root: "TARGET_LOCAL_ROOT" },
       max_parallel: 1,
       max_delete: 200,
       retry_minutes: 60,
@@ -15,9 +20,8 @@ function config(): LoadedConfig {
       keep_defaults: { daily: 7, weekly: 4, monthly: 12 },
       web: { enabled: true, host: "127.0.0.1", port: 8787 },
       s3_target: {
-        endpoint: "https://s3.example.com",
-        bucket: "b",
-        prefix: "pre",
+        endpoint_env: "TARGET_ENDPOINT",
+        bucket_env: "TARGET_BUCKET",
         access_key_env: "K",
         secret_key_env: "S",
       },
@@ -43,15 +47,15 @@ describe("имена объектов в S3", () => {
     expect(archivePattern("daily").test("2026-11-17")).toBe(false);
   });
 
-  it("собирает путь с префиксом", () => {
+  it("собирает путь без префикса", () => {
     expect(targetRemote(config(), "site", "weekly")).toBe(
-      ":s3:b/pre/site/weekly",
+      ":s3:b/site/weekly",
     );
   });
 
   it("группирует объекты по клиенту", () => {
     expect(
       targetRemote(config(), "u12345", "site1-ru-files", "monthly"),
-    ).toBe(":s3:b/pre/u12345/site1-ru-files/monthly");
+    ).toBe(":s3:b/u12345/site1-ru-files/monthly");
   });
 });

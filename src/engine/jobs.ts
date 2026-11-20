@@ -13,12 +13,13 @@ import {
 import type {
   MysqlConfig,
   S3Client,
-  S3Target,
   SshClient,
   Task,
 } from "../../shared/schemas.ts";
-import { pathsOf, type LoadedConfig } from "../config/load.ts";
+import { pathsOf } from "../config/paths.ts";
+import type { LoadedConfig } from "../config/load.ts";
 import { secret } from "../config/secrets.ts";
+import { resolveS3Target, type S3TargetValues } from "../config/target.ts";
 import { mirrorRoot, taskRoot } from "./paths.ts";
 import { cleanPartials, latestSnapshot, prune, publish } from "./snapshots.ts";
 import {
@@ -96,7 +97,7 @@ export function mysqlDefaultsFile(config: MysqlConfig): Buffer {
   return Buffer.from(`${lines.join("\n")}\n`);
 }
 
-export function rcloneEnv(target: S3Client | S3Target): NodeJS.ProcessEnv {
+export function rcloneEnv(target: S3TargetValues): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     RCLONE_S3_PROVIDER: target.provider || "Other",
@@ -116,9 +117,9 @@ export function sourceRemote(target: S3Client): string {
 export function targetRemote(config: LoadedConfig, ...parts: string[]): string {
   const target = config.settings.s3_target;
   if (!target) throw new JobError("в settings.yaml нет s3_target");
-  const prefix = (target.prefix ?? "").replace(/^\/+|\/+$/g, "");
+  const { bucket } = resolveS3Target(target);
   const suffix = parts.filter(Boolean).join("/");
-  return `:s3:${target.bucket}/${[prefix, suffix].filter(Boolean).join("/")}`;
+  return `:s3:${bucket}${suffix ? `/${suffix}` : ""}`;
 }
 
 function bwRsync(config: LoadedConfig): string[] {
@@ -312,7 +313,7 @@ async function uploadFile(
   if (!target) throw new JobError("в settings.yaml нет s3_target");
   await runAsync(
     ["rclone", "copyto", localFile, remote, ...RCLONE_NET, ...bwRclone(config)],
-    { env: rcloneEnv(target) },
+    { env: rcloneEnv(resolveS3Target(target)) },
   );
 }
 
@@ -326,7 +327,7 @@ async function pruneRemote(
   const target = config.settings.s3_target;
   if (!target) return;
   const folder = targetRemote(config, task.client, task.name, freq);
-  const env = rcloneEnv(target);
+  const env = rcloneEnv(resolveS3Target(target));
   const listing = await runAsync(
     ["rclone", "lsjson", folder, "--files-only", ...RCLONE_NET],
     { env, okCodes: [0, 3] },

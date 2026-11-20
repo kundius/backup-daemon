@@ -106,15 +106,15 @@ export interface SafeSettings {
   stale_grace_hours: number;
   keep_defaults: Record<Freq, number>;
   s3_target: {
-    endpoint: string;
-    bucket: string;
-    prefix: string;
+    endpoint: string | null;
+    bucket: string | null;
+    region: string | null;
     access_key_env: string;
     secret_key_env: string;
   } | null;
   telegram: { token_env: string; chat_id: string } | null;
   web: { enabled: boolean; host: string; port: number };
-  paths: { localRoot: string; tmpDir: string; stateDir: string };
+  paths: { localRoot: string; tmpDir: string; stateDir: string } | null;
   counts: { tasks: number; clients: number };
 }
 

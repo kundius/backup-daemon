@@ -11,13 +11,16 @@ export interface Fixture {
   cleanup: () => void;
 }
 
+export const LOCAL_ROOT_ENV = "TARGET_LOCAL_ROOT";
+
 export const SETTINGS = `
-local_root: __LOCAL__
+local_target:
+  root: ${LOCAL_ROOT_ENV}
 state_dir: __STATE__
 keep_defaults: {daily: 7, weekly: 4, monthly: 12}
 s3_target:
-  endpoint: https://s3.example.com
-  bucket: my-backups
+  endpoint_env: TARGET_ENDPOINT
+  bucket_env: TARGET_BUCKET
   access_key_env: TARGET_KEY
   secret_key_env: TARGET_SECRET
 `;
@@ -60,6 +63,7 @@ export function makeFixture(
   for (const [name, content] of Object.entries(files)) {
     fs.writeFileSync(path.join(configDir, `${name}.yaml`), content);
   }
+  process.env[LOCAL_ROOT_ENV] = localRoot;
 
   return {
     root,
@@ -71,6 +75,7 @@ export function makeFixture(
     },
     cleanup: () => {
       fs.rmSync(root, { recursive: true, force: true });
+      delete process.env[LOCAL_ROOT_ENV];
     },
   };
 }

@@ -91,15 +91,36 @@ export function SettingsPage() {
         <Card className="p-5">
           <div className="text-[10px] uppercase tracking-[0.16em] text-faint">Хранилище</div>
           <dl className="mt-2">
-            <Row label="HDD" value={<span className="font-mono text-xs">{data.paths.localRoot}</span>} />
-            <Row label="Временные архивы" value={<span className="font-mono text-xs">{data.paths.tmpDir}</span>} />
-            <Row label="Состояние" value={<span className="font-mono text-xs">{data.paths.stateDir}</span>} />
+            <Row
+              label="HDD"
+              value={
+                <span className="font-mono text-xs">
+                  {data.paths?.localRoot ?? "переменная не задана"}
+                </span>
+              }
+            />
+            <Row
+              label="Временные архивы"
+              value={
+                <span className="font-mono text-xs">
+                  {data.paths?.tmpDir ?? "переменная не задана"}
+                </span>
+              }
+            />
+            <Row
+              label="Состояние"
+              value={
+                <span className="font-mono text-xs">
+                  {data.paths?.stateDir ?? "переменная не задана"}
+                </span>
+              }
+            />
             <Row
               label="S3"
               value={
                 data.s3_target ? (
                   <span className="font-mono text-xs">
-                    {data.s3_target.bucket}/{data.s3_target.prefix || "—"}
+                    {data.s3_target.bucket ?? "переменная не задана"}
                   </span>
                 ) : (
                   "не настроен"
@@ -109,7 +130,17 @@ export function SettingsPage() {
             {data.s3_target ? (
               <Row
                 label="Endpoint"
-                value={<span className="font-mono text-xs">{data.s3_target.endpoint}</span>}
+                value={
+                  <span className="font-mono text-xs">
+                    {data.s3_target.endpoint ?? "переменная не задана"}
+                  </span>
+                }
+              />
+            ) : null}
+            {data.s3_target?.region ? (
+              <Row
+                label="Регион"
+                value={<span className="font-mono text-xs">{data.s3_target.region}</span>}
               />
             ) : null}
           </dl>

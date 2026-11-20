@@ -16,11 +16,20 @@ import {
 import { runAsync, JobError } from "../src/engine/transport.ts";
 import { taskRoot, mirrorRoot } from "../src/engine/paths.ts";
 import { parseAt } from "../shared/schedule.ts";
-import type { MysqlConfig, S3Client, S3Target, Task } from "../shared/schemas.ts";
+import type { MysqlConfig, S3Client, Task } from "../shared/schemas.ts";
 import { makeFixture, type Fixture } from "./support.ts";
 
 vi.mock("../src/config/secrets.ts", () => ({
-  secret: (name: string) => `значение-${name}`,
+  hasSecret: () => true,
+  secret: (name: string) =>
+    process.env[name] ??
+    ({
+      TARGET_ENDPOINT: "https://s3.example.com",
+      TARGET_BUCKET: "my-backups",
+      TARGET_KEY: "ключ",
+      TARGET_SECRET: "секрет",
+    })[name] ??
+    `значение-${name}`,
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -158,7 +167,7 @@ describe("рабочие конфиги для S3", () => {
       bucket: "b",
       access_key_env: "A",
       secret_key_env: "S",
-    } as S3Target);
+    } as S3Client);
     expect(env.RCLONE_S3_PROVIDER).toBe("Other");
     expect(env.RCLONE_S3_REGION).toBeUndefined();
   });

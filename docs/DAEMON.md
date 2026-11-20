@@ -77,8 +77,8 @@ npm run dev:web      # Vite на :5173, /api проксируется на :8787
 
 | Поле | Влияние на демон |
 |---|---|
-| `local_root` | Куда складываются снимки |
-| `tmp_dir` | Временные архивы перед отправкой в S3. По умолчанию `<local_root>/.tmp` |
+| `local_target.root` | Имя переменной из `.env` с корнем снимков |
+| `tmp_dir` | Имя переменной из `.env` с каталогом временных архивов перед отправкой в S3. По умолчанию `<root>/.tmp` |
 | `state_dir` | `state.json`, `backup.log`, история конфигов и `backup.lock`. По умолчанию `state/` |
 | `max_parallel` | Сколько задач выполнять одновременно |
 | `bandwidth_limit_mbit` | Общий лимит сети для `rsync`, `rclone` и дампа |
@@ -130,7 +130,7 @@ npm run dev:web      # Vite на :5173, /api проксируется на :8787
 - `--config-dir`;
 - `state_dir` (иначе общий `backup.lock`);
 - `web.port` (если панель включена);
-- `local_root` (чтобы не пересекались снимки).
+- `local_target.root` — своя переменная из `.env` с корнем снимков (например, `BACKUP2_LOCAL_ROOT`).
 
 `.env` у экземпляров общий — он лежит в корне проекта.
 
@@ -166,7 +166,7 @@ TimeoutStopSec=35
 WantedBy=multi-user.target
 ```
 
-Проверьте путь к Node (`which node`). Если Node установлен через nvm, укажите абсолютный путь к бинарю версии 24. Пользователь `backup` должен иметь доступ к проекту, `local_root`, `state_dir` и SSH-ключам.
+Проверьте путь к Node (`which node`). Если Node установлен через nvm, укажите абсолютный путь к бинарю версии 24. Пользователь `backup` должен иметь доступ к проекту, каталогу из `TARGET_LOCAL_ROOT`, `state_dir` и SSH-ключам.
 
 ```bash
 sudo systemctl daemon-reload

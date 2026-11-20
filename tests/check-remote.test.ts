@@ -47,12 +47,13 @@ tasks:
 `;
 
 const SETTINGS_TARGET = `
-local_root: __LOCAL__
+local_target:
+  root: TARGET_LOCAL_ROOT
 state_dir: __STATE__
 keep_defaults: {daily: 7, weekly: 4, monthly: 12}
 s3_target:
-  endpoint: https://s3.example.com
-  bucket: my-backups
+  endpoint_env: TARGET_ENDPOINT
+  bucket_env: TARGET_BUCKET
   access_key_env: TARGET_KEY
   secret_key_env: TARGET_SECRET
 telegram:
@@ -67,7 +68,7 @@ let fixture: Fixture;
 let config: LoadedConfig;
 
 beforeEach(() => {
-  env.present = new Set(["TARGET_KEY"]);
+  env.present = new Set(["TARGET_KEY", "TARGET_LOCAL_ROOT"]);
   fixture = makeFixture({ settings: SETTINGS_TARGET, clients: CLIENTS, tasks: TASKS });
   config = loadContext(fixture.configDir);
   runMock.mockReset();
@@ -84,7 +85,17 @@ describe("checkEnv", () => {
     const items = checkEnv(config);
     const byLabel = Object.fromEntries(items.map((item) => [item.label, item]));
     expect(Object.keys(byLabel).sort()).toEqual(
-      ["CLOUD_KEY", "CLOUD_SECRET", "DB_PASS", "TARGET_KEY", "TARGET_SECRET", "TG_BOT_TOKEN"].sort(),
+      [
+        "CLOUD_KEY",
+        "CLOUD_SECRET",
+        "DB_PASS",
+        "TARGET_BUCKET",
+        "TARGET_ENDPOINT",
+        "TARGET_LOCAL_ROOT",
+        "TARGET_KEY",
+        "TARGET_SECRET",
+        "TG_BOT_TOKEN",
+      ].sort(),
     );
     expect(byLabel.TARGET_KEY).toEqual({ label: "TARGET_KEY", ok: true, detail: "задана" });
     expect(byLabel.TARGET_SECRET).toEqual({
@@ -104,7 +115,7 @@ describe("checkTarget", () => {
   it("доступ к bucket есть", async () => {
     const items = await checkTarget(config);
     expect(items).toEqual([
-      { label: "s3_target", ok: true, detail: "доступ к bucket my-backups есть" },
+      { label: "s3_target", ok: true, detail: "доступ к bucket значение-TARGET_BUCKET есть" },
     ]);
   });
 

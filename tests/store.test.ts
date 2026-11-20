@@ -6,12 +6,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../src/config/store.ts";
 
 const settings = (root: string) => `
-local_root: ${root}/hdd
+local_target:
+  root: TARGET_LOCAL_ROOT
 state_dir: ${root}/state
 keep_defaults: {daily: 7, weekly: 4, monthly: 12}
 s3_target:
-  endpoint: https://s3.example.com
-  bucket: my-backups
+  endpoint_env: TARGET_ENDPOINT
+  bucket_env: TARGET_BUCKET
   access_key_env: TARGET_KEY
   secret_key_env: TARGET_SECRET
 `;

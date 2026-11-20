@@ -9,7 +9,7 @@ import {
 } from "../shared/schemas.ts";
 
 const validSettings = {
-  local_root: "/mnt/hdd",
+  local_target: { root: "TARGET_LOCAL_ROOT" },
   keep_defaults: { daily: 7, weekly: 4, monthly: 12 },
 };
 
@@ -42,12 +42,18 @@ describe("validateSettingsDoc", () => {
   it("пустой документ даёт ошибку обязательного поля", () => {
     const result = validateSettingsDoc({});
     expect(result.value).toBeUndefined();
-    expect(result.issues).toContainEqual({ path: "local_root", message: "обязательное поле" });
+    expect(result.issues).toContainEqual({ path: "local_target", message: "обязательное поле" });
   });
 
   it("пустая строка даёт «не может быть пустым»", () => {
-    const result = validateSettingsDoc({ ...validSettings, local_root: "" });
-    expect(result.issues).toContainEqual({ path: "local_root", message: "не может быть пустым" });
+    const result = validateSettingsDoc({
+      ...validSettings,
+      local_target: { root: "" },
+    });
+    expect(result.issues).toContainEqual({
+      path: "local_target.root",
+      message: "не может быть пустым",
+    });
   });
 
   it("превышение порта даёт «максимум»", () => {

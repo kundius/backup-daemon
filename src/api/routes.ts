@@ -4,7 +4,8 @@ import { Hono, type Context } from "hono";
 
 import { FREQS, type Freq } from "../../shared/schedule.ts";
 import type { Task } from "../../shared/schemas.ts";
-import { PROJECT_DIR, pathsOf, type LoadedConfig } from "../config/load.ts";
+import { PROJECT_DIR, type LoadedConfig } from "../config/load.ts";
+import { pathsOf } from "../config/paths.ts";
 import { secrets } from "../config/secrets.ts";
 import type { ConfigStore } from "../config/store.ts";
 import { checkClient } from "../engine/check.ts";
@@ -51,8 +52,13 @@ function addUsage(
 
 export function secretUsage(config: LoadedConfig): Map<string, string[]> {
   const map = new Map<string, string[]>();
+  addUsage(map, config.settings.local_target.root, "HDD");
+  addUsage(map, config.settings.tmp_dir, "Временные архивы");
   const target = config.settings.s3_target;
   if (target) {
+    addUsage(map, target.endpoint_env, "S3-хранилище");
+    addUsage(map, target.bucket_env, "S3-хранилище");
+    addUsage(map, target.region_env, "S3-хранилище");
     addUsage(map, target.access_key_env, "S3-хранилище");
     addUsage(map, target.secret_key_env, "S3-хранилище");
   }
@@ -70,10 +76,25 @@ export function secretUsage(config: LoadedConfig): Map<string, string[]> {
   return map;
 }
 
+function readEnv(name: string | undefined): string | null {
+  if (!name) return null;
+  return secrets().resolve(name) ?? null;
+}
+
+function safePaths(config: LoadedConfig) {
+  try {
+    return pathsOf(config.settings);
+  } catch {
+    return null;
+  }
+}
+
 function snapshotsOf(config: LoadedConfig, name: string) {
   const task = config.tasks.find((item) => item.name === name);
   if (!task) return null;
-  const root = taskRoot(pathsOf(config.settings).localRoot, task);
+  const paths = safePaths(config);
+  if (!paths) return [];
+  const root = taskRoot(paths.localRoot, task);
   return listSnapshots(root).map((snap) => ({
     freq: snap.freq,
     stamp: snap.stamp,
@@ -209,7 +230,7 @@ export function createApi(deps: ApiDeps): Hono {
         startedAt: deps.scheduler.startedAt.toISOString(),
         version: deps.version,
         port: deps.port,
-        paths: config ? pathsOf(config.settings) : null,
+        paths: config ? safePaths(config) : null,
       },
     });
   });
@@ -253,9 +274,9 @@ export function createApi(deps: ApiDeps): Hono {
       keep_defaults: settings.keep_defaults,
       s3_target: settings.s3_target
         ? {
-            endpoint: settings.s3_target.endpoint,
-            bucket: settings.s3_target.bucket,
-            prefix: settings.s3_target.prefix ?? "",
+            endpoint: readEnv(settings.s3_target.endpoint_env),
+            bucket: readEnv(settings.s3_target.bucket_env),
+            region: readEnv(settings.s3_target.region_env),
             access_key_env: settings.s3_target.access_key_env,
             secret_key_env: settings.s3_target.secret_key_env,
           }
@@ -264,7 +285,7 @@ export function createApi(deps: ApiDeps): Hono {
         ? { token_env: settings.telegram.token_env, chat_id: settings.telegram.chat_id }
         : null,
       web: settings.web,
-      paths: pathsOf(settings),
+      paths: safePaths(config),
       counts: {
         tasks: config.tasks.length,
         clients: Object.keys(config.clients).length,

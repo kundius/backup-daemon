@@ -9,6 +9,7 @@ import { makeFixture, TASKS, type Fixture } from "./support.ts";
 vi.mock("../src/config/secrets.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/config/secrets.ts")>()),
   initSecrets: vi.fn(),
+  secret: (name: string) => process.env[name] ?? "/tmp/backup-test-root",
 }));
 
 vi.mock("../src/engine/check.ts", async (importOriginal) => ({

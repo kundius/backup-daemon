@@ -29,10 +29,9 @@ export interface Issue {
 }
 
 export interface S3Target {
-  endpoint: string;
-  bucket: string;
-  prefix?: string;
-  region?: string;
+  endpoint_env: string;
+  bucket_env: string;
+  region_env?: string;
   provider?: string;
   access_key_env: string;
   secret_key_env: string;
@@ -90,8 +89,12 @@ export interface WebConfig {
   port: number;
 }
 
+export interface LocalTarget {
+  root: string;
+}
+
 export interface Settings {
-  local_root: string;
+  local_target: LocalTarget;
   tmp_dir?: string;
   state_dir?: string;
   bandwidth_limit_mbit?: number;
@@ -116,7 +119,16 @@ const s3Fields = {
   secret_key_env: z.string().min(1),
 };
 
-export const s3TargetSchema = z.object(s3Fields).strict();
+export const s3TargetSchema = z
+  .object({
+    endpoint_env: z.string().min(1),
+    bucket_env: z.string().min(1),
+    region_env: z.string().optional(),
+    provider: z.string().optional(),
+    access_key_env: z.string().min(1),
+    secret_key_env: z.string().min(1),
+  })
+  .strict();
 
 const sshClientSchema = z
   .object({
@@ -148,8 +160,12 @@ const keepDefaultsSchema = z
 
 export const settingsSchema = z
   .object({
-    local_root: z.string().min(1),
-    tmp_dir: z.string().optional(),
+    local_target: z
+      .object({
+        root: z.string().min(1),
+      })
+      .strict(),
+    tmp_dir: z.string().min(1).optional(),
     state_dir: z.string().optional(),
     bandwidth_limit_mbit: z.number().positive().optional(),
     max_parallel: z.number().int().min(1).default(1),

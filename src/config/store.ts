@@ -13,8 +13,8 @@ import {
 import {
   ConfigError,
   buildContext,
-  pathsOf,
   readDocs,
+  stateDirOf,
   type ConfigFile,
   type Docs,
   type LoadedConfig,
@@ -209,7 +209,7 @@ export class ConfigStore {
   }
 
   private backup(file: string): void {
-    const stateDir = pathsOf(this.get().settings).stateDir;
+    const stateDir = stateDirOf(this.get().settings);
     const historyDir = path.join(stateDir, "config-history");
     fs.mkdirSync(historyDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");

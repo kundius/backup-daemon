@@ -5,8 +5,9 @@
 ## settings.yaml
 
 ```yaml
-local_root: /mnt/hdd/backups
-tmp_dir: /mnt/hdd/backups/.tmp
+local_target:
+  root: TARGET_LOCAL_ROOT
+tmp_dir: TARGET_LOCAL_TMP
 state_dir: /home/user/backups/state
 
 bandwidth_limit_mbit: 15
@@ -23,11 +24,9 @@ keep_defaults:
   monthly: 12
 
 s3_target:
-  endpoint: https://s3.example.com
-  bucket: my-backups
-  prefix: backups
-  region: ru-central-1
-  provider: Other
+  endpoint_env: TARGET_S3_ENDPOINT
+  bucket_env: TARGET_S3_BUCKET
+  region_env: TARGET_S3_REGION
   access_key_env: TARGET_S3_KEY
   secret_key_env: TARGET_S3_SECRET
 
@@ -43,8 +42,8 @@ telegram:
 
 | Поле | Значение |
 |---|---|
-| `local_root` | Корень локальных снимков на HDD. Внутри — каталоги клиентов и их задач. Обязательное |
-| `tmp_dir` | Временные архивы перед загрузкой в S3. Нужно место под самый большой снимок. По умолчанию `<local_root>/.tmp` |
+| `local_target.root` | Имя переменной из `.env` с корнем локальных снимков на HDD. Внутри — каталоги клиентов и их задач. Обязательное |
+| `tmp_dir` | Имя переменной из `.env` с каталогом временных архивов перед загрузкой в S3. По умолчанию `<local_target.root>/.tmp` |
 | `state_dir` | Состояние, логи и история конфигов. По умолчанию `state/` в проекте |
 | `bandwidth_limit_mbit` | Общий лимит сети в Мбит/с. Применяется к rsync, rclone и потоку дампа |
 | `max_parallel` | Сколько задач выполнять одновременно. Для одного канала — 1 |
@@ -56,6 +55,10 @@ telegram:
 | `s3_target` | Ваше холодное S3-хранилище. Без него сторона `s3` у задач запрещена |
 | `web` | Адрес панели. Слушает только localhost |
 | `telegram` | Необязательные уведомления |
+
+У `s3_target` в YAML только имена переменных: `endpoint_env`, `bucket_env`, `region_env`, `access_key_env`, `secret_key_env`. Значения — в `.env`.
+
+Копии ложатся сразу в bucket: `<bucket>/<клиент>/<задача>/<частота>/`. `region_env` нужен только провайдерам, которые требуют регион (например, AWS); rclone получает его как `RCLONE_S3_REGION`.
 
 Пути можно писать с `~` или относительно каталога проекта.
 
@@ -83,7 +86,7 @@ clients:
 
 Клиент SSH используется задачами `files` и `mysql`. Клиент S3 — задачей `s3`.
 
-Имя клиента становится каталогом в `local_root` и сегментом пути в S3, поэтому допускает только латиницу, цифры, `-` и `_`.
+Имя клиента становится каталогом в локальном хранилище и сегментом пути в S3, поэтому допускает только латиницу, цифры, `-` и `_`.
 
 Поле `ssh_key` — путь к приватному ключу без парольной фразы. В форме клиента его можно не вписывать вручную: кнопки «Выбрать» и «Создать» рядом с полем показывают ключи из `~/.ssh/backups` и создают новый `ed25519`.
 
@@ -210,7 +213,7 @@ keep_defaults:
 |---|---|
 | Задача MySQL | `mysql.password_env` |
 | Клиент S3 | `access_key_env`, `secret_key_env` |
-| `settings.yaml` | `s3_target.access_key_env`, `s3_target.secret_key_env`, `telegram.token_env` |
+| `settings.yaml` | `local_target.root`, `tmp_dir`, `s3_target.endpoint_env`, `bucket_env`, `region_env`, `access_key_env`, `secret_key_env`, `telegram.token_env` |
 
 Задавать значения можно двумя способами.
 
@@ -223,12 +226,17 @@ keep_defaults:
 
 Пустое поле при сохранении не меняет текущее значение. Существующие значения в браузер не передаются: показывается только статус «задана / не задана».
 
-Глобальные секреты — ключи вашего `s3_target` и токен Telegram — задаются на странице «Настройки».
+Глобальные секреты — ключи вашего `s3_target` и токен Telegram — задаются на странице «Настройки». Параметры хранилища (`TARGET_S3_ENDPOINT`, `TARGET_S3_BUCKET`, `TARGET_S3_REGION`) вписываются в `.env` вручную.
 
 **Вручную.** Откройте `.env`, добавьте строки и перезапустите демон:
 
 ```
 SITE1_DB_PWD=пароль
+TARGET_LOCAL_ROOT=/mnt/d/local-backups
+TARGET_LOCAL_TMP=/mnt/d/local-backups/.tmp
+TARGET_S3_ENDPOINT=https://s3.example.com
+TARGET_S3_BUCKET=my-backups
+TARGET_S3_REGION=ru-central-1
 TARGET_S3_KEY=ключ
 TARGET_S3_SECRET=секрет
 LEGACY_CLOUD_S3_KEY=ключ
@@ -268,7 +276,7 @@ TG_BOT_TOKEN=токен
 В S3:
 
 ```
-<bucket>/<prefix>/
+<bucket>/
   site1-host/site1-files/weekly/2026-W46.tar.gz
   site1-host/site1-db/weekly/2026-W46.sql.gz
   legacy-cloud/legacy-media/weekly/2026-W46.tar.gz

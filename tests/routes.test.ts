@@ -15,7 +15,16 @@ const holder = vi.hoisted(() => ({ store: null as unknown }));
 
 vi.mock("../src/config/secrets.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/config/secrets.ts")>();
-  return { ...actual, secrets: () => holder.store };
+  return {
+    ...actual,
+    secrets: () => holder.store,
+    secret: (name: string) => {
+      const store = holder.store as { resolve(key: string): string | undefined };
+      const value = store.resolve(name);
+      if (!value) throw new Error(`не задана переменная ${name}`);
+      return value;
+    },
+  };
 });
 
 vi.mock("../src/engine/keys.ts", async (importOriginal) => {
@@ -54,7 +63,15 @@ let scheduler: Scheduler;
 
 function setup(): ReturnType<typeof createApi> {
   fixture = makeFixture({ tasks: TASKS });
-  holder.store = new SecretsStore(path.join(fixture.root, ".env"), fixture.stateDir);
+  const secretsStore = new SecretsStore(
+    path.join(fixture.root, ".env"),
+    fixture.stateDir,
+  );
+  secretsStore.setMany({
+    TARGET_ENDPOINT: "https://s3.example.com",
+    TARGET_BUCKET: "my-backups",
+  });
+  holder.store = secretsStore;
   store = new ConfigStore(fixture.configDir);
   store.start();
   scheduler = new Scheduler(store.get(), new State(path.join(fixture.stateDir, "state.json")));

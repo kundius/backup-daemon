@@ -1,6 +1,7 @@
 import type { LoadedConfig } from "../config/load.ts";
 import { requiredEnv } from "../config/load.ts";
 import { hasSecret } from "../config/secrets.ts";
+import { resolveS3Target } from "../config/target.ts";
 import {
   MYSQL_CHECK,
   RCLONE_NET,
@@ -132,15 +133,16 @@ export async function checkTarget(config: LoadedConfig): Promise<CheckItem[]> {
   const target = config.settings.s3_target;
   if (!target) return [];
   try {
+    const values = resolveS3Target(target);
     await runAsync(
       ["rclone", "lsf", targetRemote(config), "--max-depth", "1", ...RCLONE_NET],
-      { env: rcloneEnv(target) },
+      { env: rcloneEnv(values) },
     );
     return [
       {
         label: "s3_target",
         ok: true,
-        detail: `доступ к bucket ${target.bucket} есть`,
+        detail: `доступ к bucket ${values.bucket} есть`,
       },
     ];
   } catch (error) {

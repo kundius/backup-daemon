@@ -39,7 +39,7 @@ const PROBE =
 function config(): LoadedConfig {
   return {
     settings: {
-      local_root: "/mnt/hdd",
+      local_target: { root: "TARGET_LOCAL_ROOT" },
       max_parallel: 1,
       max_delete: 200,
       retry_minutes: 60,

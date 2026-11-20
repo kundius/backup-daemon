@@ -62,15 +62,10 @@ export function resolvePath(value: string): string {
   return path.isAbsolute(expanded) ? expanded : path.resolve(PROJECT_DIR, expanded);
 }
 
-export function pathsOf(settings: Settings) {
-  const localRoot = resolvePath(settings.local_root);
-  return {
-    localRoot,
-    tmpDir: settings.tmp_dir ? resolvePath(settings.tmp_dir) : path.join(localRoot, ".tmp"),
-    stateDir: settings.state_dir
-      ? resolvePath(settings.state_dir)
-      : path.join(PROJECT_DIR, "state"),
-  };
+export function stateDirOf(settings: Settings): string {
+  return settings.state_dir
+    ? resolvePath(settings.state_dir)
+    : path.join(PROJECT_DIR, "state");
 }
 
 
@@ -117,7 +112,6 @@ export function buildContext(docs: Docs): LoadedConfig {
   const settingsResult = validateSettingsDoc(docs.settings.raw);
   if (!settingsResult.value) fail("settings.yaml", settingsResult.issues);
   const settings = settingsResult.value;
-  settings.local_root = resolvePath(settings.local_root);
 
   const clientsResult = validateClientsDoc(docs.clients.raw);
   if (!clientsResult.value) fail("clients.yaml", clientsResult.issues);
@@ -149,6 +143,8 @@ export function loadContext(configDir: string): LoadedConfig {
 
 export function requiredEnv(config: LoadedConfig): string[] {
   const names = new Set<string>();
+  names.add(config.settings.local_target.root);
+  if (config.settings.tmp_dir) names.add(config.settings.tmp_dir);
   for (const client of Object.values(config.clients)) {
     if (client.type === "s3") {
       names.add(client.access_key_env);
@@ -159,8 +155,11 @@ export function requiredEnv(config: LoadedConfig): string[] {
     if (task.mysql) names.add(task.mysql.password_env);
   }
   if (config.settings.s3_target) {
-    names.add(config.settings.s3_target.access_key_env);
-    names.add(config.settings.s3_target.secret_key_env);
+    const target = config.settings.s3_target;
+    names.add(target.endpoint_env);
+    names.add(target.bucket_env);
+    names.add(target.access_key_env);
+    names.add(target.secret_key_env);
   }
   if (config.settings.telegram) names.add(config.settings.telegram.token_env);
   return [...names].sort();
