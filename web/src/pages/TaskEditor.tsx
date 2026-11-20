@@ -636,7 +636,7 @@ export function TaskEditorPage() {
           </Card>
         </div>
 
-        <div className="space-y-4 lg:sticky lg:top-24 lg:h-fit">
+        <div className="space-y-4 lg:sticky lg:top-6 lg:h-fit">
           <Card className="p-5">
             <div className="text-[10px] uppercase tracking-[0.16em] text-faint">Итог</div>
             <div className="mt-2 space-y-1 text-sm">
