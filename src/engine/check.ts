@@ -11,6 +11,7 @@ import {
   postgresRemote,
   postgresStdin,
   rcloneEnv,
+  sourceConnection,
   sourceRemote,
   targetRemote,
 } from "./jobs.ts";
@@ -61,22 +62,30 @@ export async function checkClient(
   const items: CheckItem[] = [];
 
   if (client.type === "s3") {
-    try {
-      await runAsync(
-        ["rclone", "lsf", sourceRemote(client), "--max-depth", "1", ...RCLONE_NET],
-        { env: rcloneEnv(client) },
-      );
-      items.push({
-        label: `${clientName}: S3`,
-        ok: true,
-        detail: `доступ к bucket ${client.bucket} есть`,
-      });
-    } catch (error) {
-      items.push({
-        label: `${clientName}: S3`,
-        ok: false,
-        detail: (error as Error).message,
-      });
+    const sources = config.tasks.flatMap((task) =>
+      task.client === clientName && task.source ? [{ name: task.name, source: task.source }] : [],
+    );
+    if (sources.length === 0) {
+      return [{ label: clientName, ok: true, detail: "задач с этим клиентом нет" }];
+    }
+    for (const { name, source } of sources) {
+      try {
+        await runAsync(
+          ["rclone", "lsf", sourceRemote(source), "--max-depth", "1", ...RCLONE_NET],
+          { env: rcloneEnv(sourceConnection(client, source)) },
+        );
+        items.push({
+          label: `${name}: S3`,
+          ok: true,
+          detail: `доступ к bucket ${source.bucket} есть`,
+        });
+      } catch (error) {
+        items.push({
+          label: `${name}: S3`,
+          ok: false,
+          detail: (error as Error).message,
+        });
+      }
     }
     return items;
   }

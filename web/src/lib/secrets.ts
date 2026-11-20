@@ -15,13 +15,13 @@ export function taskPasswordName(taskName: string): string {
   return `${upperName(taskName)}_PWD`;
 }
 
-/** Имя переменной для ключей S3-клиента, например legacy-cloud → LEGACY_CLOUD_S3_KEY. */
-export function clientSecretName(
-  clientName: string,
+/** Имя переменной для ключей S3-задачи, например site1-ru-s3 → SITE1_RU_S3_KEY. */
+export function taskS3SecretName(
+  taskName: string,
   kind: "key" | "secret",
 ): string {
   const suffix = kind === "key" ? "KEY" : "SECRET";
-  return `${upperName(clientName)}_S3_${suffix}`;
+  return `${upperName(taskName)}_${suffix}`;
 }
 
 export function secretIsSet(

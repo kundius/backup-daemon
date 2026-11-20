@@ -16,7 +16,7 @@ import type { Client, Issue, Task } from "@shared/schemas";
 import { ApiError, api, type SaveResult } from "@/lib/api";
 import { FREQ_LABEL, TYPE_LABEL, plural } from "@/lib/format";
 import { useClients, useSaveTasks, useSecrets, useSettings, useTasks } from "@/lib/queries";
-import { secretIsSet, taskPasswordName } from "@/lib/secrets";
+import { secretIsSet, taskPasswordName, taskS3SecretName } from "@/lib/secrets";
 import { cn } from "@/lib/utils";
 
 const AT_HINT: Record<Freq, string> = {
@@ -70,6 +70,7 @@ function validateDraft(
     if (!db?.database.trim()) push(`${key}.database`, "укажите базу");
     if (!db?.password_env.trim()) push(`${key}.password_env`, "укажите имя переменной");
   }
+  if (draft.type === "s3" && !draft.source?.bucket.trim()) push("source.bucket", "укажите bucket");
 
   const localFreqs = Object.keys(draft.local) as Freq[];
   const s3Freqs = Object.keys(draft.s3) as Freq[];
@@ -221,6 +222,8 @@ export function TaskEditorPage() {
   const [draft, setDraft] = useState<Task | null>(null);
   const [serverIssues, setServerIssues] = useState<Issue[]>([]);
   const [password, setPassword] = useState("");
+  const [s3Key, setS3Key] = useState("");
+  const [s3Secret, setS3Secret] = useState("");
   const [excludeText, setExcludeText] = useState("");
 
   useEffect(() => {
@@ -312,11 +315,20 @@ export function TaskEditorPage() {
   }, [candidateKey, index]);
 
   const passwordSet = secretIsSet(secretsQuery.data, passwordName);
+  const keySet = secretIsSet(secretsQuery.data, draft?.source?.access_key_env ?? "");
+  const secretSet = secretIsSet(secretsQuery.data, draft?.source?.secret_key_env ?? "");
   const secretIssues = useMemo<Issue[]>(() => {
-    if (!draft || !isDb) return [];
+    if (!draft) return [];
+    if (draft.type === "s3") {
+      const found: Issue[] = [];
+      if (!keySet && !s3Key.trim()) found.push({ path: "source.access_key_env", message: "задайте ключ доступа" });
+      if (!secretSet && !s3Secret.trim()) found.push({ path: "source.secret_key_env", message: "задайте секрет" });
+      return found;
+    }
+    if (!isDb) return [];
     if (passwordSet || password.trim()) return [];
     return [{ path: `${dbKey}.password_env`, message: "задайте пароль" }];
-  }, [draft, isDb, dbKey, passwordSet, password]);
+  }, [draft, isDb, dbKey, passwordSet, password, keySet, secretSet, s3Key, s3Secret]);
 
   const issues = useMemo(
     () => dedupe([...localIssues, ...secretIssues, ...serverIssues]),
@@ -370,7 +382,7 @@ export function TaskEditorPage() {
         : (Object.entries(clients).find(([, item]) => item.type === wanted)?.[0] ?? "");
     const key = type === "postgres" ? "postgres" : "mysql";
     const needsBlock = (type === "mysql" || type === "postgres") && !draft[key];
-    setDraft({
+    const next: Task = {
       ...draft,
       type,
       client,
@@ -384,7 +396,17 @@ export function TaskEditorPage() {
             },
           }
         : {}),
-    });
+    };
+    if (type === "s3") {
+      next.source = draft.source ?? {
+        bucket: "",
+        access_key_env: taskS3SecretName(draft.name, "key"),
+        secret_key_env: taskS3SecretName(draft.name, "secret"),
+      };
+    } else {
+      delete next.source;
+    }
+    setDraft(next);
   };
 
   const onSubmit = async () => {
@@ -394,6 +416,10 @@ export function TaskEditorPage() {
       if (isDb && password.trim()) {
         changes[passwordName] = password.trim();
       }
+      if (draft.type === "s3" && draft.source) {
+        if (s3Key.trim()) changes[draft.source.access_key_env] = s3Key.trim();
+        if (s3Secret.trim()) changes[draft.source.secret_key_env] = s3Secret.trim();
+      }
       const result = await save.mutateAsync({
         tasks: candidate,
         revision: tasksQuery.data.revisions.tasks,
@@ -402,6 +428,8 @@ export function TaskEditorPage() {
       });
       if (result.ok) {
         setPassword("");
+        setS3Key("");
+        setS3Secret("");
         toast.success(editing ? "Задача сохранена" : "Задача добавлена");
         navigate(`/tasks/${encodeURIComponent(draft.name)}`);
       } else if (result.conflict) {
@@ -457,6 +485,7 @@ export function TaskEditorPage() {
                   onChange={(event) => {
                     const value = event.target.value;
                     const auto = taskPasswordName(draft.name);
+                    const source = draft.source;
                     setDraft({
                       ...draft,
                       name: value,
@@ -466,6 +495,23 @@ export function TaskEditorPage() {
                           draft[dbKey].password_env === auto)
                           ? { ...draft[dbKey], password_env: taskPasswordName(value) }
                           : draft[dbKey],
+                      ...(source
+                        ? {
+                            source: {
+                              ...source,
+                              access_key_env:
+                                !source.access_key_env ||
+                                source.access_key_env === taskS3SecretName(draft.name, "key")
+                                  ? taskS3SecretName(value, "key")
+                                  : source.access_key_env,
+                              secret_key_env:
+                                !source.secret_key_env ||
+                                source.secret_key_env === taskS3SecretName(draft.name, "secret")
+                                  ? taskS3SecretName(value, "secret")
+                                  : source.secret_key_env,
+                            },
+                          }
+                        : {}),
                     });
                   }}
                   placeholder="site1-files"
@@ -588,6 +634,55 @@ export function TaskEditorPage() {
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     placeholder={passwordSet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
+                  />
+                </Field>
+              </div>
+            </Card>
+          ) : null}
+
+          {draft.type === "s3" ? (
+            <Card className="p-5">
+              <SectionLabel>Облачное хранилище</SectionLabel>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Bucket" error={error("source.bucket")} className="sm:col-span-2">
+                  <Input
+                    value={draft.source?.bucket ?? ""}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        source: {
+                          bucket: event.target.value,
+                          access_key_env: draft.source?.access_key_env ?? "",
+                          secret_key_env: draft.source?.secret_key_env ?? "",
+                        },
+                      })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Access key"
+                  error={error("source.access_key_env")}
+                  hint={`${draft.source?.access_key_env ?? ""} · ${keySet ? "задана" : "не задана"}`}
+                >
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    value={s3Key}
+                    onChange={(event) => setS3Key(event.target.value)}
+                    placeholder={keySet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
+                  />
+                </Field>
+                <Field
+                  label="Secret key"
+                  error={error("source.secret_key_env")}
+                  hint={`${draft.source?.secret_key_env ?? ""} · ${secretSet ? "задана" : "не задана"}`}
+                >
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    value={s3Secret}
+                    onChange={(event) => setS3Secret(event.target.value)}
+                    placeholder={secretSet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
                   />
                 </Field>
               </div>

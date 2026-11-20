@@ -145,15 +145,13 @@ export function requiredEnv(config: LoadedConfig): string[] {
   const names = new Set<string>();
   names.add(config.settings.local_target.root);
   if (config.settings.tmp_dir) names.add(config.settings.tmp_dir);
-  for (const client of Object.values(config.clients)) {
-    if (client.type === "s3") {
-      names.add(client.access_key_env);
-      names.add(client.secret_key_env);
-    }
-  }
   for (const task of config.tasks) {
     if (task.mysql) names.add(task.mysql.password_env);
     if (task.postgres) names.add(task.postgres.password_env);
+    if (task.source) {
+      names.add(task.source.access_key_env);
+      names.add(task.source.secret_key_env);
+    }
   }
   if (config.settings.s3_target) {
     const target = config.settings.s3_target;

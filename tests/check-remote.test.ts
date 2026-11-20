@@ -27,9 +27,6 @@ clients:
   cloud:
     type: s3
     endpoint: https://s3.cloud.example
-    bucket: cloud-bucket
-    access_key_env: CLOUD_KEY
-    secret_key_env: CLOUD_SECRET
 `;
 
 const TASKS = `
@@ -42,6 +39,7 @@ tasks:
   - name: cloud-files
     type: s3
     client: cloud
+    source: {bucket: cloud-bucket, access_key_env: CLOUD_KEY, secret_key_env: CLOUD_SECRET}
     local: {daily: {}}
     s3: {daily: {}}
 `;
@@ -130,7 +128,7 @@ describe("checkClient: S3", () => {
   it("доступ к bucket клиента", async () => {
     const items = await checkClient(config, "cloud");
     expect(items).toEqual([
-      { label: "cloud: S3", ok: true, detail: "доступ к bucket cloud-bucket есть" },
+      { label: "cloud-files: S3", ok: true, detail: "доступ к bucket cloud-bucket есть" },
     ]);
     expect(runMock.mock.calls[0][0].slice(0, 2)).toEqual(["rclone", "lsf"]);
   });
@@ -213,6 +211,6 @@ describe("checkAll", () => {
   it("собирает переменные, клиентов и цель S3", async () => {
     const items = await checkAll(config);
     const labels = items.map((item) => item.label);
-    expect(labels).toEqual(expect.arrayContaining(["TARGET_KEY", "site1: SSH", "cloud: S3", "s3_target"]));
+    expect(labels).toEqual(expect.arrayContaining(["TARGET_KEY", "site1: SSH", "cloud-files: S3", "s3_target"]));
   });
 });

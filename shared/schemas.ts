@@ -48,12 +48,17 @@ export interface SshClient {
 export interface S3Client {
   type: "s3";
   endpoint: string;
-  bucket: string;
   region?: string;
   provider?: string;
+}
+
+export interface S3Source {
+  bucket: string;
   access_key_env: string;
   secret_key_env: string;
 }
+
+export type S3Connection = Omit<S3Client, "type"> & Omit<S3Source, "bucket">;
 
 export type Client = SshClient | S3Client;
 
@@ -81,6 +86,7 @@ export interface Task {
   exclude: string[];
   mysql?: MysqlConfig;
   postgres?: PostgresConfig;
+  source?: S3Source;
   local: Partial<Record<Freq, SideValue>>;
   s3: Partial<Record<Freq, SideValue>>;
 }
@@ -111,15 +117,6 @@ export interface Settings {
   web: WebConfig;
 }
 
-const s3Fields = {
-  endpoint: z.string().min(1),
-  bucket: z.string().min(1),
-  region: z.string().optional(),
-  provider: z.string().optional(),
-  access_key_env: z.string().min(1),
-  secret_key_env: z.string().min(1),
-};
-
 export const s3TargetSchema = z
   .object({
     endpoint_env: z.string().min(1),
@@ -142,7 +139,20 @@ const sshClientSchema = z
   .strict();
 
 const s3ClientSchema = z
-  .object({ type: z.literal("s3"), ...s3Fields })
+  .object({
+    type: z.literal("s3"),
+    endpoint: z.string().min(1),
+    region: z.string().optional(),
+    provider: z.string().optional(),
+  })
+  .strict();
+
+const s3SourceSchema = z
+  .object({
+    bucket: z.string().min(1),
+    access_key_env: z.string().min(1),
+    secret_key_env: z.string().min(1),
+  })
   .strict();
 
 export const clientSchema = z.discriminatedUnion("type", [
@@ -233,6 +243,7 @@ export const taskSchema = z
     exclude: z.array(z.string()).default([]),
     mysql: databaseSchema.optional(),
     postgres: databaseSchema.optional(),
+    source: s3SourceSchema.optional(),
     local: sideSchema,
     s3: sideSchema,
   })
@@ -325,6 +336,12 @@ export function validateTasksDoc(
     }
     if (task.type === "postgres" && !task.postgres) {
       push("postgres", "для type=postgres нужен блок postgres");
+    }
+    if (task.type === "s3" && !task.source) {
+      push("source", "для type=s3 нужен блок source");
+    }
+    if (task.type !== "s3" && task.source) {
+      push("source", "блок source только для type=s3");
     }
     if (task.type === "mysql" || task.type === "postgres") {
       task.exclude.forEach((table, i) => {

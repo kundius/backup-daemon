@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { SecretsResponse } from "./api";
-import { clientSecretName, secretIsSet, taskPasswordName } from "./secrets";
+import { secretIsSet, taskPasswordName, taskS3SecretName } from "./secrets";
 
 describe("имена переменных", () => {
   it("пароль MySQL из имени задачи", () => {
@@ -13,9 +13,9 @@ describe("имена переменных", () => {
     expect(taskPasswordName("---")).toBe("TASK_PWD");
   });
 
-  it("ключи S3-клиента", () => {
-    expect(clientSecretName("legacy-cloud", "key")).toBe("LEGACY_CLOUD_S3_KEY");
-    expect(clientSecretName("legacy-cloud", "secret")).toBe("LEGACY_CLOUD_S3_SECRET");
+  it("ключи S3-задачи", () => {
+    expect(taskS3SecretName("site1-ru-s3", "key")).toBe("SITE1_RU_S3_KEY");
+    expect(taskS3SecretName("site1-ru-s3", "secret")).toBe("SITE1_RU_S3_SECRET");
   });
 });
 

@@ -29,9 +29,6 @@ clients:
   cloud:
     type: s3
     endpoint: https://s3.legacy.example.com
-    bucket: legacy
-    access_key_env: LEGACY_KEY
-    secret_key_env: LEGACY_SECRET
 `;
 
 const tasks = `
@@ -47,6 +44,7 @@ tasks:
   - name: legacy
     type: s3
     client: cloud
+    source: {bucket: legacy, access_key_env: LEGACY_KEY, secret_key_env: LEGACY_SECRET}
     local:
       weekly: {at: "sat 01:00"}
     s3:

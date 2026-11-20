@@ -9,6 +9,7 @@ import {
   execute,
   mysqlDefaultsFile,
   rcloneEnv,
+  sourceConnection,
   sourceRemote,
   targetRemote,
   type Target,
@@ -68,6 +69,7 @@ tasks:
   - name: site1-mirror
     type: s3
     client: cloud
+    source: {bucket: cloud-bucket, access_key_env: CLOUD_KEY, secret_key_env: CLOUD_SECRET}
     local: {daily: {}}
     s3: {daily: {}}
 `;
@@ -82,10 +84,7 @@ clients:
   cloud:
     type: s3
     endpoint: https://s3.cloud.example
-    bucket: cloud-bucket
     region: ru-1
-    access_key_env: CLOUD_KEY
-    secret_key_env: CLOUD_SECRET
 `;
 
 let fixture: Fixture;
@@ -141,8 +140,8 @@ afterEach(() => {
 });
 
 describe("рабочие конфиги для S3", () => {
-  it("sourceRemote берёт весь бакет", () => {
-    expect(sourceRemote({ bucket: "b" } as S3Client)).toBe(":s3:b");
+  it("sourceRemote берёт весь бакет задачи", () => {
+    expect(sourceRemote({ bucket: "b", access_key_env: "A", secret_key_env: "S" })).toBe(":s3:b");
   });
 
   it("targetRemote собирает путь из частей", () => {
@@ -154,8 +153,10 @@ describe("рабочие конфиги для S3", () => {
     expect(() => targetRemote(bare as LoadedConfig, "x")).toThrow(JobError);
   });
 
-  it("rcloneEnv подставляет ключи и регион", () => {
-    const env = rcloneEnv(config.clients.cloud as S3Client);
+  it("rcloneEnv подставляет endpoint и регион клиента, ключи задачи", () => {
+    const env = rcloneEnv(
+      sourceConnection(config.clients.cloud as S3Client, task("site1-mirror").source!),
+    );
     expect(env).toMatchObject({
       RCLONE_S3_PROVIDER: "Other",
       RCLONE_S3_ENDPOINT: "https://s3.cloud.example",
@@ -168,10 +169,9 @@ describe("рабочие конфиги для S3", () => {
   it("rcloneEnv без региона и провайдера использует значения по умолчанию", () => {
     const env = rcloneEnv({
       endpoint: "https://e",
-      bucket: "b",
       access_key_env: "A",
       secret_key_env: "S",
-    } as S3Client);
+    });
     expect(env.RCLONE_S3_PROVIDER).toBe("Other");
     expect(env.RCLONE_S3_REGION).toBeUndefined();
   });

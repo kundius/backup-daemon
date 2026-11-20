@@ -77,14 +77,13 @@ clients:
   legacy-cloud:
     type: s3
     endpoint: https://s3.legacy.example.com
-    bucket: legacy-media
     region: ru-central-1
     provider: Other
-    access_key_env: LEGACY_S3_KEY
-    secret_key_env: LEGACY_S3_SECRET
 ```
 
 Клиент SSH используется задачами `files`, `mysql` и `postgres`. Клиент S3 — задачей `s3`.
+
+Клиент S3 описывает аккаунт у провайдера: `endpoint`, `region`, `provider`. Бакеты и ключи задаются в задачах, поэтому на один аккаунт можно создать сколько угодно задач.
 
 Имя клиента становится каталогом в локальном хранилище и сегментом пути в S3, поэтому допускает только латиницу, цифры, `-` и `_`.
 
@@ -125,6 +124,10 @@ tasks:
   - name: legacy-media
     type: s3
     client: legacy-cloud
+    source:
+      bucket: legacy-media
+      access_key_env: LEGACY_MEDIA_KEY
+      secret_key_env: LEGACY_MEDIA_SECRET
     local:
       weekly: {at: "sat 01:00"}
     s3:
@@ -139,6 +142,7 @@ tasks:
 | `type` | `files`, `mysql`, `postgres` или `s3` |
 | `client` | Имя клиента из `clients.yaml` |
 | `enabled` | `false` отключает задачу, не удаляя её. По умолчанию `true` |
+| `source` | Только для `s3`: бакет и ключи облачного хранилища |
 | `local` | Расписания копий на HDD |
 | `s3` | Расписания загрузок в ваше S3 |
 
@@ -214,8 +218,17 @@ pg_restore --no-owner --no-acl -d <база> <файл>.pgdump
 
 **s3** — облачное хранилище клиента. `local` синхронизирует облако в `mirror/` и снимает с него hardlink-снимок, `s3` упаковывает последний снимок в `.tar.gz` и загружает в ваше хранилище. Версии и `keep` работают как у остальных типов.
 
+| Поле | Описание |
+|---|---|
+| `source.bucket` | Бакет облачного хранилища, который копируется целиком |
+| `source.access_key_env` | Имя переменной из `.env` с ключом доступа к этому бакету |
+| `source.secret_key_env` | Имя переменной из `.env` с секретом этого бакета |
+
+У каждого бакета свои ключи, поэтому каждая задача S3 имеет свой блок `source`. `source` запрещён для `files`, `mysql` и `postgres`.
+
 ### Ограничения
 
+- Задача `s3` обязана иметь блок `source`, остальные типы — не должны.
 - Сторона `s3` требует хотя бы одну частоту в `local`: копия в S3 собирается из последнего локального снимка.
 - Если в `settings.yaml` нет `s3_target`, задачи со стороной `s3` не пройдут проверку.
 - Имена задач уникальны. Клиенты, на которых ссылаются задачи, нельзя удалить.
@@ -241,17 +254,17 @@ keep_defaults:
 |---|---|
 | Задача MySQL | `mysql.password_env` |
 | Задача PostgreSQL | `postgres.password_env` |
-| Клиент S3 | `access_key_env`, `secret_key_env` |
+| Задача S3 | `source.access_key_env`, `source.secret_key_env` |
 | `settings.yaml` | `local_target.root`, `tmp_dir`, `s3_target.endpoint_env`, `bucket_env`, `region_env`, `access_key_env`, `secret_key_env`, `telegram.token_env` |
 
 Задавать значения можно двумя способами.
 
-**В веб-интерфейсе.** В форме задачи MySQL или PostgreSQL есть поле «Пароль», в форме S3-клиента — «Access key» и «Secret key». Значение сохраняется в `.env`, а в YAML остаётся только имя. Имена создаются автоматически:
+**В веб-интерфейсе.** В форме задачи MySQL или PostgreSQL есть поле «Пароль», в форме задачи S3 — «Access key» и «Secret key». Значение сохраняется в `.env`, а в YAML остаётся только имя. Имена создаются автоматически:
 
 | Что | Имя |
 |---|---|
 | Задача `site1-db` | `SITE1_DB_PWD` |
-| Клиент `legacy-cloud` | `LEGACY_CLOUD_S3_KEY`, `LEGACY_CLOUD_S3_SECRET` |
+| Задача `legacy-media` (S3) | `LEGACY_MEDIA_KEY`, `LEGACY_MEDIA_SECRET` |
 
 Пустое поле при сохранении не меняет текущее значение. Существующие значения в браузер не передаются: показывается только статус «задана / не задана».
 
@@ -268,8 +281,8 @@ TARGET_S3_BUCKET=my-backups
 TARGET_S3_REGION=ru-central-1
 TARGET_S3_KEY=ключ
 TARGET_S3_SECRET=секрет
-LEGACY_CLOUD_S3_KEY=ключ
-LEGACY_CLOUD_S3_SECRET=секрет
+LEGACY_MEDIA_KEY=ключ
+LEGACY_MEDIA_SECRET=секрет
 TG_BOT_TOKEN=токен
 ```
 

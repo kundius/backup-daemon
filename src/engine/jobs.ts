@@ -14,13 +14,15 @@ import type {
   MysqlConfig,
   PostgresConfig,
   S3Client,
+  S3Connection,
+  S3Source,
   SshClient,
   Task,
 } from "../../shared/schemas.ts";
 import { pathsOf } from "../config/paths.ts";
 import type { LoadedConfig } from "../config/load.ts";
 import { secret } from "../config/secrets.ts";
-import { resolveS3Target, type S3TargetValues } from "../config/target.ts";
+import { resolveS3Target } from "../config/target.ts";
 import { mirrorRoot, taskRoot } from "./paths.ts";
 import { cleanPartials, latestSnapshot, prune, publish } from "./snapshots.ts";
 import {
@@ -125,20 +127,30 @@ export function postgresConnection(config: PostgresConfig): string[] {
   ];
 }
 
-export function rcloneEnv(target: S3TargetValues): NodeJS.ProcessEnv {
+export function rcloneEnv(connection: S3Connection): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    RCLONE_S3_PROVIDER: target.provider || "Other",
-    RCLONE_S3_ENDPOINT: target.endpoint,
-    RCLONE_S3_ACCESS_KEY_ID: secret(target.access_key_env),
-    RCLONE_S3_SECRET_ACCESS_KEY: secret(target.secret_key_env),
+    RCLONE_S3_PROVIDER: connection.provider || "Other",
+    RCLONE_S3_ENDPOINT: connection.endpoint,
+    RCLONE_S3_ACCESS_KEY_ID: secret(connection.access_key_env),
+    RCLONE_S3_SECRET_ACCESS_KEY: secret(connection.secret_key_env),
   };
-  if (target.region) env.RCLONE_S3_REGION = target.region;
+  if (connection.region) env.RCLONE_S3_REGION = connection.region;
   return env;
 }
 
-export function sourceRemote(target: S3Client): string {
-  return `:s3:${target.bucket}`;
+export function sourceConnection(client: S3Client, source: S3Source): S3Connection {
+  return {
+    endpoint: client.endpoint,
+    region: client.region,
+    provider: client.provider,
+    access_key_env: source.access_key_env,
+    secret_key_env: source.secret_key_env,
+  };
+}
+
+export function sourceRemote(source: S3Source): string {
+  return `:s3:${source.bucket}`;
 }
 
 export function targetRemote(config: LoadedConfig, ...parts: string[]): string {
@@ -360,12 +372,14 @@ async function localMirror(
   hooks: Hooks,
 ): Promise<string> {
   const client = config.clients[task.client] as S3Client;
+  const source = task.source;
+  if (!source) throw new JobError("не задан блок source");
   const dest = mirrorRoot(pathsOf(config.settings).localRoot, task);
   fs.mkdirSync(dest, { recursive: true });
   hooks.progress?.("sync");
   await runAsync(
-    ["rclone", "sync", sourceRemote(client), dest, ...rcloneSyncOptions(config)],
-    { env: rcloneEnv(client) },
+    ["rclone", "sync", sourceRemote(source), dest, ...rcloneSyncOptions(config)],
+    { env: rcloneEnv(sourceConnection(client, source)) },
   );
 
   const { root, final, partial, stamp } = prepare(config, task, target, slot);
@@ -383,7 +397,7 @@ async function localMirror(
   );
   publish(partial, final, {
     kind: "mirror",
-    source: sourceRemote(client),
+    source: sourceRemote(source),
     base: "mirror",
   });
   prune(root, target.freq, target.keep ?? 1);

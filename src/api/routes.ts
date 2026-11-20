@@ -65,14 +65,13 @@ export function secretUsage(config: LoadedConfig): Map<string, string[]> {
   if (config.settings.telegram) {
     addUsage(map, config.settings.telegram.token_env, "Telegram");
   }
-  for (const [name, client] of Object.entries(config.clients)) {
-    if (client.type !== "s3") continue;
-    addUsage(map, client.access_key_env, `клиент ${name}`);
-    addUsage(map, client.secret_key_env, `клиент ${name}`);
-  }
   for (const task of config.tasks) {
     if (task.mysql) addUsage(map, task.mysql.password_env, `задача ${task.name}`);
     if (task.postgres) addUsage(map, task.postgres.password_env, `задача ${task.name}`);
+    if (task.source) {
+      addUsage(map, task.source.access_key_env, `задача ${task.name}`);
+      addUsage(map, task.source.secret_key_env, `задача ${task.name}`);
+    }
   }
   return map;
 }

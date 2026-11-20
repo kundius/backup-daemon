@@ -86,17 +86,23 @@ describe("validateClientsDoc", () => {
     const result = validateClientsDoc({
       clients: {
         site1: { type: "ssh", host: "h", user: "u", ssh_key: "~/k" },
-        cloud: {
-          type: "s3",
-          endpoint: "https://s3",
-          bucket: "b",
-          access_key_env: "A",
-          secret_key_env: "S",
-        },
+        cloud: { type: "s3", endpoint: "https://s3", region: "ru-1" },
       },
     });
     expect(result.issues).toEqual([]);
     expect(result.value?.site1).toMatchObject({ type: "ssh", port: 22 });
+  });
+
+  it("клиент s3 не принимает bucket и ключи — они в задаче", () => {
+    const result = validateClientsDoc({
+      clients: {
+        cloud: { type: "s3", endpoint: "https://s3", bucket: "b", access_key_env: "A" },
+      },
+    });
+    expect(result.issues).toContainEqual({
+      path: "clients.cloud",
+      message: "неизвестные поля: bucket, access_key_env",
+    });
   });
 
   it("имя клиента только из латиницы, цифр, - и _", () => {
@@ -227,5 +233,54 @@ describe("validateTasksDoc", () => {
       clients,
     );
     expect(result.issues.map((issue) => issue.path)).toContain("tasks.0.client");
+  });
+
+  it("для type=s3 нужен блок source с bucket и ключами", () => {
+    const s3Clients: Record<string, Client> = {
+      cloud: { type: "s3", endpoint: "https://s3" },
+    };
+    const base = { name: "cloud-files", type: "s3", client: "cloud", local: { daily: {} } };
+    expect(validateTasksDoc({ tasks: [base] }, settings(), s3Clients).issues).toContainEqual({
+      path: "tasks.0.source",
+      message: "для type=s3 нужен блок source",
+    });
+
+    const ok = validateTasksDoc(
+      {
+        tasks: [
+          {
+            ...base,
+            source: { bucket: "blog", access_key_env: "BLOG_KEY", secret_key_env: "BLOG_SECRET" },
+          },
+        ],
+      },
+      settings(),
+      s3Clients,
+    );
+    expect(ok.issues).toEqual([]);
+    expect(ok.value?.[0].source).toMatchObject({ bucket: "blog" });
+  });
+
+  it("блок source не допускается у файлов и баз", () => {
+    const result = validateTasksDoc(
+      {
+        tasks: [
+          {
+            name: "site1-files",
+            type: "files",
+            client: "site1",
+            path: "/srv",
+            source: { bucket: "b", access_key_env: "A", secret_key_env: "S" },
+            local: { daily: {} },
+          },
+        ],
+      },
+      settings(),
+      clients,
+    );
+    expect(result.issues).toContainEqual({
+      path: "tasks.0.source",
+      message: "блок source только для type=s3",
+    });
   });
 });
