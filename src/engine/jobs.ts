@@ -208,7 +208,10 @@ async function localMysql(
   const { root, final, partial, stamp } = prepare(config, task, target, slot);
   fs.mkdirSync(partial, { recursive: true });
 
-  const remote = shellQuote([...MYSQL_DUMP, mysql.database]);
+  const ignored = task.exclude.map((table) =>
+    `--ignore-table=${table.includes(".") ? table : `${mysql.database}.${table}`}`,
+  );
+  const remote = shellQuote([...MYSQL_DUMP, ...ignored, mysql.database]);
   const argv = sshArgv(client, remote);
   const child = spawn(argv[0], argv.slice(1), {
     stdio: ["pipe", "pipe", "pipe"],

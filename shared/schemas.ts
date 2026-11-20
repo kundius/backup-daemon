@@ -199,6 +199,7 @@ const mysqlSchema = z
   .strict();
 
 const TASK_NAME_RE = /^[A-Za-z0-9_-]+$/;
+const TABLE_RE = /^(?:[^./\s]+\.)?[^./\s]+$/;
 const CLIENT_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
 export const taskSchema = z
@@ -302,6 +303,13 @@ export function validateTasksDoc(
     }
     if (task.type === "mysql" && !task.mysql) {
       push("mysql", "для type=mysql нужен блок mysql");
+    }
+    if (task.type === "mysql") {
+      task.exclude.forEach((table, i) => {
+        if (!TABLE_RE.test(table)) {
+          push(`exclude.${i}`, "таблица: имя или база.таблица");
+        }
+      });
     }
 
     const localFreqs = Object.keys(task.local) as Freq[];

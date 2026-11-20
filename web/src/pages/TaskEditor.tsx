@@ -218,12 +218,16 @@ export function TaskEditorPage() {
   const [draft, setDraft] = useState<Task | null>(null);
   const [serverIssues, setServerIssues] = useState<Issue[]>([]);
   const [password, setPassword] = useState("");
+  const [excludeText, setExcludeText] = useState("");
 
   useEffect(() => {
     if (draft || !tasksQuery.data || !clientsQuery.data) return;
     if (editing) {
       const found = tasksQuery.data.tasks.find((task) => task.name === name);
-      if (found) setDraft(structuredClone(found));
+      if (found) {
+        setDraft(structuredClone(found));
+        setExcludeText(found.exclude.join("\n"));
+      }
     } else {
       setDraft(blankTask(clientsQuery.data.clients));
     }
@@ -603,20 +607,29 @@ export function TaskEditorPage() {
               <Field
                 label="Исключения"
                 error={error("exclude")}
-                hint="по одному шаблону на строку, например node_modules/"
+                hint={
+                  draft.type === "mysql"
+                    ? "по одной таблице на строку: таблица или база.таблица, например sessions"
+                    : "по одному шаблону на строку, например node_modules/"
+                }
               >
                 <Textarea
-                  value={draft.exclude.join("\n")}
-                  onChange={(event) =>
+                  value={excludeText}
+                  onChange={(event) => {
+                    setExcludeText(event.target.value);
                     setDraft({
                       ...draft,
                       exclude: event.target.value
                         .split("\n")
                         .map((line) => line.trim())
                         .filter(Boolean),
-                    })
+                    });
+                  }}
+                  placeholder={
+                    draft.type === "mysql"
+                      ? "sessions\nlogs\nshop.cache_items"
+                      : "node_modules/\nvendor/\ncache/"
                   }
-                  placeholder={"node_modules/\nvendor/\ncache/"}
                 />
               </Field>
             </div>

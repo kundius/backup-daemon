@@ -167,6 +167,29 @@ describe("validateTasksDoc", () => {
     expect(result.issues).toContainEqual({ path: "tasks.1.name", message: "имя повторяется" });
   });
 
+  it("exclude для mysql принимает таблицы, но не пути", () => {
+    const mysql = { host: "localhost", user: "u", database: "shop", password_env: "P" };
+    const result = validateTasksDoc(
+      {
+        tasks: [
+          {
+            name: "shop-db",
+            type: "mysql",
+            client: "site1",
+            mysql,
+            exclude: ["sessions", "other.logs", "node_modules/"],
+            local: { daily: { at: "03:30" } },
+          },
+        ],
+      },
+      settings(),
+      clients,
+    );
+    expect(result.issues).toEqual([
+      { path: "tasks.0.exclude.2", message: "таблица: имя или база.таблица" },
+    ]);
+  });
+
   it("неизвестный клиент отклоняется", () => {
     const result = validateTasksDoc(
       { tasks: [{ name: "a", type: "files", client: "ghost", path: "/x" }] },

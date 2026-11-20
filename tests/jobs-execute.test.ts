@@ -261,6 +261,19 @@ describe("local/mysql", () => {
     expect(argv.join(" ")).toContain("mysqldump");
   });
 
+  it("exclude задачи mysql превращается в --ignore-table", async () => {
+    spawnMock.mockImplementation(() =>
+      fakeChild("-- Dump completed on 2026\n", 0) as never,
+    );
+    const t = { ...task("shop-db"), exclude: ["sessions", "other.logs"] };
+    await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
+
+    const argv = spawnMock.mock.calls[0][1] as string[];
+    const remote = argv[argv.length - 1];
+    expect(remote).toContain("--ignore-table=shop.sessions");
+    expect(remote).toContain("--ignore-table=other.logs");
+  });
+
   it("ненулевой код mysqldump — ошибка с текстом stderr", async () => {
     spawnMock.mockImplementation(() => fakeChild("", 2, "Access denied") as never);
     await expect(
