@@ -36,7 +36,7 @@ chmod 600 .env
 | `clients.yaml` | Серверы по SSH и облачные S3 клиентов |
 | `tasks.yaml` | Что бекапить, куда и по какому расписанию |
 
-Полный справочник: [docs/CONFIG.md](docs/CONFIG.md). Он же доступен на странице «Документация» в панели. Настройка серверов: [docs/SERVERS.md](docs/SERVERS.md).
+Полный справочник: [docs/CONFIG.md](docs/CONFIG.md). Запуск демона, параметры CLI и systemd: [docs/DAEMON.md](docs/DAEMON.md). Оба документа доступны на странице «Документация» в панели.
 
 ## Запуск
 
@@ -97,5 +97,5 @@ npm run lint           # eslint
 ## Ограничения
 
 - Машина с демоном должна работать, иначе задачи пропускаются.
-- `mysqldump --single-transaction` даёт согласованный снимок для InnoDB. MyISAM может быть несогласован — см. `docs/SERVERS.md`.
-- Запуск в фоне и автозапуск (systemd или Планировщик Windows) настраиваются отдельно.
+- `mysqldump --single-transaction` даёт согласованный снимок для InnoDB. MyISAM может быть несогласован.
+- Автозапуск через systemd — в [docs/DAEMON.md](docs/DAEMON.md). Планировщик Windows настраивается отдельно.

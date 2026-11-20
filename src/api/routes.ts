@@ -300,7 +300,7 @@ export function createApi(deps: ApiDeps): Hono {
     if (!fs.existsSync(docsDir)) return c.json({ docs: [] });
     const titles: Record<string, string> = {
       CONFIG: "Конфигурация",
-      SERVERS: "Настройка серверов",
+      DAEMON: "Запуск демона",
     };
     const docs = fs
       .readdirSync(docsDir)

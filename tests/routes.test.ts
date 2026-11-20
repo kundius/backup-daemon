@@ -204,7 +204,7 @@ describe("чтение", () => {
     const app = setup();
     const list = await json(await call(app, "GET", "/api/docs"));
     expect(list.docs.map((doc: { name: string }) => doc.name)).toEqual(
-      expect.arrayContaining(["CONFIG", "SERVERS"]),
+      expect.arrayContaining(["CONFIG", "DAEMON"]),
     );
 
     const text = await call(app, "GET", "/api/docs/CONFIG");
