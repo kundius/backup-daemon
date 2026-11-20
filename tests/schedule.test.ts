@@ -46,10 +46,31 @@ describe("расписания", () => {
     );
   });
 
+  it("ежеквартально", () => {
+    const schedule = parseAt("quarterly", "1 05:00");
+    expect(lastSlot(schedule, new Date("2026-11-12T10:00:00")).toISOString()).toBe(
+      new Date("2026-10-01T05:00:00").toISOString(),
+    );
+    expect(lastSlot(schedule, new Date("2026-10-01T04:00:00")).toISOString()).toBe(
+      new Date("2026-07-01T05:00:00").toISOString(),
+    );
+    expect(lastSlot(schedule, new Date("2026-01-01T04:00:00")).toISOString()).toBe(
+      new Date("2025-10-01T05:00:00").toISOString(),
+    );
+  });
+
+  it("ежеквартально: свой день в первом месяце квартала", () => {
+    const schedule = parseAt("quarterly", "15 05:00");
+    expect(lastSlot(schedule, new Date("2026-12-20T10:00:00")).toISOString()).toBe(
+      new Date("2026-10-15T05:00:00").toISOString(),
+    );
+  });
+
   it("неверные значения", () => {
     expect(() => parseAt("daily", 930 as unknown as string)).toThrow(ScheduleError);
     expect(() => parseAt("weekly", "funday 04:00")).toThrow(ScheduleError);
     expect(() => parseAt("monthly", "31 04:00")).toThrow(ScheduleError);
+    expect(() => parseAt("quarterly", "29 04:00")).toThrow(ScheduleError);
     expect(() => parseAt("daily", "25:00")).toThrow(ScheduleError);
   });
 
@@ -57,5 +78,6 @@ describe("расписания", () => {
     expect(slotStamp("daily", new Date("2026-11-12T03:00:00"))).toBe("2026-11-12");
     expect(slotStamp("weekly", new Date("2026-11-08T04:00:00"))).toBe("2026-W45");
     expect(slotStamp("monthly", new Date("2026-11-01T05:00:00"))).toBe("2026-11");
+    expect(slotStamp("quarterly", new Date("2026-11-01T05:00:00"))).toBe("2026-Q4");
   });
 });

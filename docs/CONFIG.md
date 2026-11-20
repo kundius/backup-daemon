@@ -22,6 +22,7 @@ keep_defaults:
   daily: 7
   weekly: 4
   monthly: 12
+  quarterly: 8
 
 s3_target:
   endpoint_env: TARGET_S3_ENDPOINT
@@ -84,7 +85,7 @@ clients:
     secret_key_env: LEGACY_S3_SECRET
 ```
 
-Клиент SSH используется задачами `files` и `mysql`. Клиент S3 — задачей `s3`.
+Клиент SSH используется задачами `files`, `mysql` и `postgres`. Клиент S3 — задачей `s3`.
 
 Имя клиента становится каталогом в локальном хранилище и сегментом пути в S3, поэтому допускает только латиницу, цифры, `-` и `_`.
 
@@ -136,7 +137,7 @@ tasks:
 | Поле | Описание |
 |---|---|
 | `name` | Уникальное имя: латиница, цифры, `-` и `_`. Не меняется после создания |
-| `type` | `files`, `mysql` или `s3` |
+| `type` | `files`, `mysql`, `postgres` или `s3` |
 | `client` | Имя клиента из `clients.yaml` |
 | `enabled` | `false` отключает задачу, не удаляя её. По умолчанию `true` |
 | `local` | Расписания копий на HDD |
@@ -144,13 +145,14 @@ tasks:
 
 ### Расписания
 
-Внутри `local` и `s3` ключи — частоты: `daily`, `weekly`, `monthly`. Можно включить несколько.
+Внутри `local` и `s3` ключи — частоты: `daily`, `weekly`, `monthly`, `quarterly`. Можно включить несколько.
 
 ```yaml
 local:
   daily: {at: "03:30", keep: 7}
   weekly: {at: "sun 04:00", keep: 4}
   monthly: {at: "1 05:00", keep: 12}
+  quarterly: {at: "1 05:00", keep: 8}
 ```
 
 | Поле | Описание |
@@ -165,6 +167,7 @@ local:
 | `daily` | `"03:30"` | каждый день |
 | `weekly` | `"sun 04:00"` | по воскресеньям (`mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`) |
 | `monthly` | `"1 05:00"` | 1-го числа, дни 1–28 |
+| `quarterly` | `"1 05:00"` | 1-го числа первого месяца квартала (январь, апрель, июль, октябрь), дни 1–28 |
 
 ### Типы задач
 
@@ -185,6 +188,31 @@ local:
 
 Пароль передаётся на сервер через stdin и не попадает в аргументы команды, `ps` или файлы на сервере. Дамп сжимается на вашей машине, проверяется по маркеру `Dump completed`.
 
+**postgres** — дамп одной базы через `pg_dump` по SSH. Блок `postgres` такой же, как у `mysql`, но `port` по умолчанию 5432 (libpq), а `exclude` превращается в `--exclude-table`.
+
+```yaml
+  - name: blog-db
+    type: postgres
+    client: site1-host
+    postgres:
+      host: localhost
+      user: blog_gk_user
+      database: blog_gk
+      password_env: SITE1_DB_PWD
+    local:
+      daily: {at: "03:00"}
+    s3:
+      weekly: {at: "sun 05:00", keep: 4}
+```
+
+Дамп — формат custom (`pg_dump -Fc`), файл `dump.pgdump`, уже сжат. Флаги `--no-owner --no-acl` убирают привязку к владельцу, поэтому заливка на другой сервер проходит без подгонки ролей:
+
+```sh
+pg_restore --no-owner --no-acl -d <база> <файл>.pgdump
+```
+
+Пароль передаётся через `PGPASSWORD` из stdin, как у MySQL. Корректность дампа проверяется заголовком `PGDMP`. На сервере нужны `pg_dump` и `psql` из клиента той же или более новой версии, что и сервер PostgreSQL.
+
 **s3** — облачное хранилище клиента. `local` синхронизирует облако в `mirror/` и снимает с него hardlink-снимок, `s3` упаковывает последний снимок в `.tar.gz` и загружает в ваше хранилище. Версии и `keep` работают как у остальных типов.
 
 ### Ограничения
@@ -201,6 +229,7 @@ keep_defaults:
   daily: 7
   weekly: 4
   monthly: 12
+  quarterly: 8
 ```
 
 `keep: 1` означает одну актуальную копию: новая перезаписывает старую после успешного завершения.
@@ -212,12 +241,13 @@ keep_defaults:
 | Где | Поле |
 |---|---|
 | Задача MySQL | `mysql.password_env` |
+| Задача PostgreSQL | `postgres.password_env` |
 | Клиент S3 | `access_key_env`, `secret_key_env` |
 | `settings.yaml` | `local_target.root`, `tmp_dir`, `s3_target.endpoint_env`, `bucket_env`, `region_env`, `access_key_env`, `secret_key_env`, `telegram.token_env` |
 
 Задавать значения можно двумя способами.
 
-**В веб-интерфейсе.** В форме задачи MySQL есть поле «Пароль», в форме S3-клиента — «Access key» и «Secret key». Значение сохраняется в `.env`, а в YAML остаётся только имя. Имена создаются автоматически:
+**В веб-интерфейсе.** В форме задачи MySQL или PostgreSQL есть поле «Пароль», в форме S3-клиента — «Access key» и «Secret key». Значение сохраняется в `.env`, а в YAML остаётся только имя. Имена создаются автоматически:
 
 | Что | Имя |
 |---|---|
@@ -263,6 +293,7 @@ TG_BOT_TOKEN=токен
     site1-files/               # задачи клиента
       daily/2026-11-17/        # файлы
       weekly/2026-W46/
+      quarterly/2026-Q4/
     site1-db/
       daily/2026-11-17/dump.sql.gz
       weekly/2026-W46/dump.sql.gz
@@ -279,6 +310,7 @@ TG_BOT_TOKEN=токен
 <bucket>/
   site1-host/site1-files/weekly/2026-W46.tar.gz
   site1-host/site1-db/weekly/2026-W46.sql.gz
+  site1-host/site1-files/quarterly/2026-Q4.tar.gz
   legacy-cloud/legacy-media/weekly/2026-W46.tar.gz
 ```
 

@@ -29,6 +29,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { FREQS } from "@shared/schedule";
 import type { Task } from "@shared/schemas";
 import { FREQ_LABEL, SIDE_LABEL, TYPE_LABEL } from "@/lib/format";
 import { useSaveTasks, useTasks } from "@/lib/queries";
@@ -44,7 +45,7 @@ import {
 function scheduleText(task: Task): string[] {
   const lines: string[] = [];
   for (const side of ["local", "s3"] as const) {
-    for (const freq of ["daily", "weekly", "monthly"] as const) {
+    for (const freq of FREQS) {
       const value = task[side][freq];
       if (value) {
         lines.push(`${SIDE_LABEL[side]}: ${FREQ_LABEL[freq]}${value.at ? ` · ${value.at}` : ""}`);

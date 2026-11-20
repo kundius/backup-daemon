@@ -12,7 +12,7 @@ function config(overrides: Partial<LoadedConfig["settings"]> = {}): LoadedConfig
       retry_minutes: 60,
       max_attempts: 3,
       stale_grace_hours: 12,
-      keep_defaults: { daily: 7, weekly: 4, monthly: 12 },
+      keep_defaults: { daily: 7, weekly: 4, monthly: 12, quarterly: 8 },
       web: { enabled: true, host: "127.0.0.1", port: 8787 },
       ...overrides,
     },

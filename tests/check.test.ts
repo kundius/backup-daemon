@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LoadedConfig } from "../src/config/load.ts";
+import type { Task } from "../shared/schemas.ts";
+
+vi.mock("../src/config/secrets.ts", () => ({
+  hasSecret: () => true,
+  secret: () => "s3cret",
+}));
 
 const state = vi.hoisted(() => ({
   calls: [] as string[][],
@@ -34,9 +40,25 @@ vi.mock("node:child_process", async () => {
 import { checkClient } from "../src/engine/check.ts";
 
 const PROBE =
-  "for t in rsync mysqldump mysql; do command -v $t >/dev/null 2>&1 || echo missing:$t; done";
+  "for t in rsync mysqldump mysql pg_dump psql; do command -v $t >/dev/null 2>&1 || echo missing:$t; done";
 
-function config(): LoadedConfig {
+const TASKS = [
+  { name: "site-files", type: "files", client: "site", path: "/var/www/" },
+  {
+    name: "shop-db",
+    type: "mysql",
+    client: "site",
+    mysql: { host: "localhost", user: "root", database: "shop", password_env: "SHOP_PWD" },
+  },
+  {
+    name: "blog-db",
+    type: "postgres",
+    client: "site",
+    postgres: { host: "localhost", user: "blog", database: "blog", password_env: "BLOG_PWD" },
+  },
+] as unknown as Task[];
+
+function config(tasks: Task[] = TASKS): LoadedConfig {
   return {
     settings: {
       local_target: { root: "TARGET_LOCAL_ROOT" },
@@ -45,7 +67,7 @@ function config(): LoadedConfig {
       retry_minutes: 60,
       max_attempts: 3,
       stale_grace_hours: 12,
-      keep_defaults: { daily: 7, weekly: 4, monthly: 12 },
+      keep_defaults: { daily: 7, weekly: 4, monthly: 12, quarterly: 8 },
       web: { enabled: true, host: "127.0.0.1", port: 8787 },
     },
     clients: {
@@ -57,7 +79,7 @@ function config(): LoadedConfig {
         ssh_key: "~/.ssh/id_backup",
       },
     },
-    tasks: [],
+    tasks,
     revisions: { settings: "a", clients: "b", tasks: "c" },
     raw: { settings: {}, clients: {}, tasks: {} },
   };
@@ -88,5 +110,27 @@ describe("проверка инструментов на сервере", () => 
       ok: false,
       detail: "нет на сервере: mysql",
     });
+  });
+
+  it("на сервере только с Postgres проверяет только pg_dump и psql", async () => {
+    const pgOnly = TASKS.filter((task) => task.type === "postgres");
+    await checkClient(config(pgOnly), "site");
+
+    expect(state.calls[1].at(-1)).toBe(
+      "for t in pg_dump psql; do command -v $t >/dev/null 2>&1 || echo missing:$t; done",
+    );
+  });
+
+  it("проверяет подключение к Postgres, пароль не попадает в аргументы", async () => {
+    state.stdout[3] = "1\n";
+    const items = await checkClient(config(), "site");
+
+    expect(items.find((entry) => entry.label === "blog-db: PostgreSQL")).toEqual({
+      label: "blog-db: PostgreSQL",
+      ok: true,
+      detail: "подключение к базе blog работает",
+    });
+    expect(state.calls[3].join(" ")).toContain("SELECT 1");
+    expect(state.calls[3].join(" ")).not.toContain("s3cret");
   });
 });

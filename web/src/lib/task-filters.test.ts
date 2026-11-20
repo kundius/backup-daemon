@@ -24,6 +24,7 @@ describe("TYPE_OPTIONS", () => {
     expect(TYPE_OPTIONS).toEqual([
       { value: "files", label: "файлы" },
       { value: "mysql", label: "MySQL" },
+      { value: "postgres", label: "PostgreSQL" },
       { value: "s3", label: "облако" },
     ]);
   });

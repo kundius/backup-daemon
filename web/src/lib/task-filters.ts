@@ -13,7 +13,7 @@ export type FilterOption = {
   value: string;
 };
 
-export const TYPE_OPTIONS: FilterOption[] = (["files", "mysql", "s3"] as const).map(
+export const TYPE_OPTIONS: FilterOption[] = (["files", "mysql", "postgres", "s3"] as const).map(
   (value) => ({ value, label: TYPE_LABEL[value] }),
 );
 

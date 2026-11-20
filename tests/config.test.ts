@@ -75,6 +75,7 @@ describe("конфиг", () => {
     const ctx = loadContext(dir);
     expect(ctx.tasks.map((task) => task.name)).toEqual(["site1-files", "legacy"]);
     expect(ctx.settings.keep_defaults.daily).toBe(7);
+    expect(ctx.settings.keep_defaults.quarterly).toBe(8);
     expect(ctx.tasks[0].local.daily?.keep).toBeUndefined();
     expect(ctx.tasks[0].s3.weekly?.keep).toBe(2);
   });

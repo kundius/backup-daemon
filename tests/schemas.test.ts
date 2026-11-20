@@ -35,6 +35,7 @@ describe("validateSettingsDoc", () => {
       retry_minutes: 60,
       max_attempts: 3,
       stale_grace_hours: 12,
+      keep_defaults: { daily: 7, weekly: 4, monthly: 12, quarterly: 8 },
       web: { enabled: true, host: "127.0.0.1", port: 8787 },
     });
   });
@@ -154,7 +155,7 @@ describe("validateTasksDoc", () => {
     );
     expect(result.issues).toContainEqual({
       path: "tasks.0.type",
-      message: "допустимые значения: files, mysql, s3",
+      message: "допустимые значения: files, mysql, postgres, s3",
     });
   });
 
@@ -171,6 +172,29 @@ describe("validateTasksDoc", () => {
     const task = { name: "a", type: "files", client: "site1", path: "/x" };
     const result = validateTasksDoc({ tasks: [task, task] }, settings(), clients);
     expect(result.issues).toContainEqual({ path: "tasks.1.name", message: "имя повторяется" });
+  });
+
+  it("для type=postgres нужен блок postgres, он валидируется как mysql", () => {
+    const base = { name: "blog-db", type: "postgres", client: "site1", local: { daily: {} } };
+    expect(
+      validateTasksDoc({ tasks: [base] }, settings(), clients).issues,
+    ).toContainEqual({ path: "tasks.0.postgres", message: "для type=postgres нужен блок postgres" });
+
+    const ok = validateTasksDoc(
+      {
+        tasks: [
+          {
+            ...base,
+            postgres: { user: "blog", database: "blog", password_env: "BLOG_PWD" },
+            exclude: ["sessions", "public.logs"],
+          },
+        ],
+      },
+      settings(),
+      clients,
+    );
+    expect(ok.issues).toEqual([]);
+    expect(ok.value?.[0].postgres).toMatchObject({ host: "localhost", database: "blog" });
   });
 
   it("exclude для mysql принимает таблицы, но не пути", () => {

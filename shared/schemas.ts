@@ -66,6 +66,8 @@ export interface MysqlConfig {
   password_env: string;
 }
 
+export type PostgresConfig = MysqlConfig;
+
 export interface SideValue {
   at?: string;
   keep?: number;
@@ -73,12 +75,13 @@ export interface SideValue {
 
 export interface Task {
   name: string;
-  type: "files" | "mysql" | "s3";
+  type: "files" | "mysql" | "postgres" | "s3";
   client: string;
   enabled: boolean;
   path?: string;
   exclude: string[];
   mysql?: MysqlConfig;
+  postgres?: PostgresConfig;
   local: Partial<Record<Freq, SideValue>>;
   s3: Partial<Record<Freq, SideValue>>;
 }
@@ -154,9 +157,10 @@ const keepDefaultsSchema = z
     daily: z.number().int().min(1).default(7),
     weekly: z.number().int().min(1).default(4),
     monthly: z.number().int().min(1).default(12),
+    quarterly: z.number().int().min(1).default(8),
   })
   .strict()
-  .default({ daily: 7, weekly: 4, monthly: 12 });
+  .default({ daily: 7, weekly: 4, monthly: 12, quarterly: 8 });
 
 export const settingsSchema = z
   .object({
@@ -204,7 +208,7 @@ const sideSchema = z
   .partialRecord(z.enum(FREQS), sideValueSchema)
   .default({});
 
-const mysqlSchema = z
+const databaseSchema = z
   .object({
     host: z.string().min(1).default("localhost"),
     port: z.number().int().min(1).max(65535).optional(),
@@ -224,12 +228,13 @@ export const taskSchema = z
       .string()
       .min(1)
       .regex(TASK_NAME_RE, "только латиница, цифры, - и _"),
-    type: z.enum(["files", "mysql", "s3"]),
+    type: z.enum(["files", "mysql", "postgres", "s3"]),
     client: z.string().min(1),
     enabled: z.boolean().default(true),
     path: z.string().optional(),
     exclude: z.array(z.string()).default([]),
-    mysql: mysqlSchema.optional(),
+    mysql: databaseSchema.optional(),
+    postgres: databaseSchema.optional(),
     local: sideSchema,
     s3: sideSchema,
   })
@@ -320,7 +325,10 @@ export function validateTasksDoc(
     if (task.type === "mysql" && !task.mysql) {
       push("mysql", "для type=mysql нужен блок mysql");
     }
-    if (task.type === "mysql") {
+    if (task.type === "postgres" && !task.postgres) {
+      push("postgres", "для type=postgres нужен блок postgres");
+    }
+    if (task.type === "mysql" || task.type === "postgres") {
       task.exclude.forEach((table, i) => {
         if (!TABLE_RE.test(table)) {
           push(`exclude.${i}`, "таблица: имя или база.таблица");

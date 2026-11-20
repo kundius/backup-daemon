@@ -12,6 +12,7 @@ import {
 } from "../../shared/schedule.ts";
 import type {
   MysqlConfig,
+  PostgresConfig,
   S3Client,
   SshClient,
   Task,
@@ -52,8 +53,16 @@ export const MYSQL_CHECK = [
   "SELECT 1",
 ];
 
+export const PG_DUMP = ["pg_dump", "-Fc", "--no-owner", "--no-acl"];
+
+export const PG_CHECK = ["psql", "-X", "-At", "-c", "SELECT 1"];
+
+const PG_PASSWORD_SHELL = 'IFS= read -r PGPASSWORD && export PGPASSWORD && exec "$@"';
+
 export const DUMP_FILE = "dump.sql.gz";
+export const DUMP_PG_FILE = "dump.pgdump";
 const DUMP_MARKER = Buffer.from("Dump completed");
+const PG_MAGIC = Buffer.from("PGDMP");
 export const RCLONE_NET = [
   "--retries",
   "2",
@@ -73,7 +82,7 @@ export interface Target {
 /** Имя объекта в S3: метка частоты плюс расширение архива. */
 export function archivePattern(freq: Freq): RegExp {
   const base = STAMP_PATTERNS[freq].source.replace(/^\^/, "").replace(/\$$/, "");
-  return new RegExp(`^${base}\\.(tar\\.gz|sql\\.gz)$`);
+  return new RegExp(`^${base}\\.(tar\\.gz|sql\\.gz|pgdump)$`);
 }
 
 export type Side = "local" | "s3";
@@ -95,6 +104,25 @@ export function mysqlDefaultsFile(config: MysqlConfig): Buffer {
   ];
   if (config.port) lines.push(`port=${config.port}`);
   return Buffer.from(`${lines.join("\n")}\n`);
+}
+
+export function postgresRemote(argv: string[]): string {
+  return shellQuote(["sh", "-c", PG_PASSWORD_SHELL, "sh", ...argv]);
+}
+
+export function postgresStdin(config: PostgresConfig): Buffer {
+  return Buffer.from(`${secret(config.password_env)}\n`);
+}
+
+export function postgresConnection(config: PostgresConfig): string[] {
+  return [
+    "-h",
+    config.host || "localhost",
+    ...(config.port ? ["-p", String(config.port)] : []),
+    "-U",
+    config.user,
+    config.database,
+  ];
 }
 
 export function rcloneEnv(target: S3TargetValues): NodeJS.ProcessEnv {
@@ -196,6 +224,65 @@ function lastBytes(current: Buffer, chunk: Buffer, limit = 512): Buffer {
   return combined.length > limit ? combined.subarray(combined.length - limit) : combined;
 }
 
+async function streamDump(
+  config: LoadedConfig,
+  client: SshClient,
+  tool: string,
+  remote: string,
+  input: Buffer,
+  outFile: string,
+  compress: boolean,
+  hooks: Hooks,
+): Promise<{ head: Buffer; tail: Buffer }> {
+  const argv = sshArgv(client, remote);
+  const child = spawn(argv[0], argv.slice(1), {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  child.stdin.on("error", () => undefined);
+  child.stdin.end(input);
+
+  const stderrChunks: Buffer[] = [];
+  let stderrSize = 0;
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrChunks.push(chunk);
+    stderrSize += chunk.length;
+    while (stderrSize > 8192 && stderrChunks.length > 1) {
+      stderrSize -= stderrChunks.shift()!.length;
+    }
+  });
+
+  const exit = new Promise<number>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve(code ?? -1));
+  });
+
+  const out = fs.createWriteStream(outFile);
+  const gzip = compress ? createGzip({ level: 6 }) : null;
+  gzip?.pipe(out);
+  const sink = gzip ?? out;
+
+  const throttle = new Throttle(bytesPerSec(config.settings.bandwidth_limit_mbit));
+  let head: Buffer = Buffer.alloc(0);
+  let tail: Buffer = Buffer.alloc(0);
+  hooks.progress?.("dump");
+
+  for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+    if (head.length < PG_MAGIC.length) head = Buffer.concat([head, chunk]);
+    sink.write(chunk);
+    tail = lastBytes(tail, chunk);
+    await throttle.consume(chunk.length);
+  }
+  sink.end();
+  await finished(out);
+
+  const code = await exit;
+  if (code !== 0) {
+    const message = Buffer.concat(stderrChunks).toString("utf8").trim().slice(-800);
+    throw new JobError(`${tool} завершился с кодом ${code}: ${message}`);
+  }
+  return { head, tail };
+}
+
 async function localMysql(
   config: LoadedConfig,
   task: Task,
@@ -213,55 +300,55 @@ async function localMysql(
     `--ignore-table=${table.includes(".") ? table : `${mysql.database}.${table}`}`,
   );
   const remote = shellQuote([...MYSQL_DUMP, ...ignored, mysql.database]);
-  const argv = sshArgv(client, remote);
-  const child = spawn(argv[0], argv.slice(1), {
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  child.stdin.on("error", () => undefined);
-  child.stdin.end(mysqlDefaultsFile(mysql));
-
-  const stderrChunks: Buffer[] = [];
-  let stderrSize = 0;
-  child.stderr.on("data", (chunk: Buffer) => {
-    stderrChunks.push(chunk);
-    stderrSize += chunk.length;
-    while (stderrSize > 8192 && stderrChunks.length > 1) {
-      stderrSize -= stderrChunks.shift()!.length;
-    }
-  });
-
-  const exit = new Promise<number>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code) => resolve(code ?? -1));
-  });
-
-  const outFile = path.join(partial, DUMP_FILE);
-  const gzip = createGzip({ level: 6 });
-  const out = fs.createWriteStream(outFile);
-  gzip.pipe(out);
-
-  const throttle = new Throttle(bytesPerSec(config.settings.bandwidth_limit_mbit));
-  let tail: Buffer = Buffer.alloc(0);
-  hooks.progress?.("dump");
-
-  for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
-    gzip.write(chunk);
-    tail = lastBytes(tail, chunk);
-    await throttle.consume(chunk.length);
-  }
-  gzip.end();
-  await finished(out);
-
-  const code = await exit;
-  if (code !== 0) {
-    const message = Buffer.concat(stderrChunks).toString("utf8").trim().slice(-800);
-    throw new JobError(`mysqldump завершился с кодом ${code}: ${message}`);
-  }
+  const { tail } = await streamDump(
+    config,
+    client,
+    "mysqldump",
+    remote,
+    mysqlDefaultsFile(mysql),
+    path.join(partial, DUMP_FILE),
+    true,
+    hooks,
+  );
   if (!tail.includes(DUMP_MARKER)) {
     throw new JobError("дамп неполный: нет маркера 'Dump completed' в конце");
   }
 
   publish(partial, final, { kind: "mysql", database: mysql.database });
+  prune(root, target.freq, target.keep ?? 1);
+  return `${target.freq}/${stamp}`;
+}
+
+async function localPostgres(
+  config: LoadedConfig,
+  task: Task,
+  target: Target,
+  slot: Date,
+  hooks: Hooks,
+): Promise<string> {
+  const client = config.clients[task.client] as SshClient;
+  const pg = task.postgres;
+  if (!pg) throw new JobError("не задан блок postgres");
+  const { root, final, partial, stamp } = prepare(config, task, target, slot);
+  fs.mkdirSync(partial, { recursive: true });
+
+  const excluded = task.exclude.map((table) => `--exclude-table=${table}`);
+  const remote = postgresRemote([...PG_DUMP, ...excluded, ...postgresConnection(pg)]);
+  const { head } = await streamDump(
+    config,
+    client,
+    "pg_dump",
+    remote,
+    postgresStdin(pg),
+    path.join(partial, DUMP_PG_FILE),
+    false,
+    hooks,
+  );
+  if (!head.subarray(0, PG_MAGIC.length).equals(PG_MAGIC)) {
+    throw new JobError("дамп неполный: нет заголовка pg_dump");
+  }
+
+  publish(partial, final, { kind: "postgres", database: pg.database });
   prune(root, target.freq, target.keep ?? 1);
   return `${target.freq}/${stamp}`;
 }
@@ -394,12 +481,14 @@ async function uploadArchive(
   return `${stamp}.tar.gz из снимка ${snapshot.freq}/${snapshot.stamp}`;
 }
 
-async function uploadMysql(
+async function uploadDump(
   config: LoadedConfig,
   task: Task,
   target: Target,
   slot: Date,
   hooks: Hooks,
+  file: string,
+  ext: string,
 ): Promise<string> {
   const { localRoot } = pathsOf(config.settings);
   const snapshot = latestSnapshot(taskRoot(localRoot, task));
@@ -408,18 +497,32 @@ async function uploadMysql(
   hooks.progress?.("upload");
   await uploadFile(
     config,
-    path.join(snapshot.path, DUMP_FILE),
-    targetRemote(
-      config,
-      task.client,
-      task.name,
-      target.freq,
-      `${stamp}.sql.gz`,
-    ),
+    path.join(snapshot.path, file),
+    targetRemote(config, task.client, task.name, target.freq, `${stamp}${ext}`),
   );
   hooks.progress?.("prune");
   await pruneRemote(config, task, target.freq, target.keep);
-  return `${stamp}.sql.gz из снимка ${snapshot.freq}/${snapshot.stamp}`;
+  return `${stamp}${ext} из снимка ${snapshot.freq}/${snapshot.stamp}`;
+}
+
+function uploadMysql(
+  config: LoadedConfig,
+  task: Task,
+  target: Target,
+  slot: Date,
+  hooks: Hooks,
+): Promise<string> {
+  return uploadDump(config, task, target, slot, hooks, DUMP_FILE, ".sql.gz");
+}
+
+function uploadPostgres(
+  config: LoadedConfig,
+  task: Task,
+  target: Target,
+  slot: Date,
+  hooks: Hooks,
+): Promise<string> {
+  return uploadDump(config, task, target, slot, hooks, DUMP_PG_FILE, ".pgdump");
 }
 
 type Handler = (
@@ -433,9 +536,11 @@ type Handler = (
 const HANDLERS: Record<string, Handler> = {
   "local/files": localFiles,
   "local/mysql": localMysql,
+  "local/postgres": localPostgres,
   "local/s3": localMirror,
   "s3/files": uploadArchive,
   "s3/mysql": uploadMysql,
+  "s3/postgres": uploadPostgres,
   "s3/s3": uploadArchive,
 };
 

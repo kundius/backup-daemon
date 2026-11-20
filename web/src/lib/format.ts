@@ -56,6 +56,7 @@ export const FREQ_LABEL: Record<Freq, string> = {
   daily: "ежедневно",
   weekly: "еженедельно",
   monthly: "ежемесячно",
+  quarterly: "ежеквартально",
 };
 
 export const SIDE_LABEL: Record<"local" | "s3", string> = {
@@ -66,6 +67,7 @@ export const SIDE_LABEL: Record<"local" | "s3", string> = {
 export const TYPE_LABEL: Record<string, string> = {
   files: "файлы",
   mysql: "MySQL",
+  postgres: "PostgreSQL",
   s3: "облако",
 };
 
@@ -81,6 +83,7 @@ export function nextRun(freq: Freq, at: string, now = new Date()): Date {
   const next = new Date(slot);
   if (freq === "daily") next.setDate(next.getDate() + 1);
   else if (freq === "weekly") next.setDate(next.getDate() + 7);
+  else if (freq === "quarterly") next.setMonth(next.getMonth() + 3);
   else next.setMonth(next.getMonth() + 1);
   return next;
 }

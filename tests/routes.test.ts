@@ -238,6 +238,7 @@ describe("чтение", () => {
       "daily",
       "weekly",
       "monthly",
+      "quarterly",
     ]);
     const keys = await json(await call(app, "GET", "/api/keys"));
     expect(keys).toMatchObject({ sshKeygen: true, keys: [], other: [] });

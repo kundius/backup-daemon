@@ -23,6 +23,7 @@ const AT_HINT: Record<Freq, string> = {
   daily: '"03:30"',
   weekly: '"sun 04:00"',
   monthly: '"1 05:00"',
+  quarterly: '"1 05:00"',
 };
 
 function blankTask(clients: Record<string, Client>): Task {
@@ -59,13 +60,15 @@ function validateDraft(
   else if (draft.type === "s3" && client.type !== "s3")
     push("client", "для облачного хранилища нужен клиент типа s3");
   else if (draft.type !== "s3" && client.type !== "ssh")
-    push("client", "для файлов и MySQL нужен клиент типа ssh");
+    push("client", "для файлов и баз данных нужен клиент типа ssh");
 
   if (draft.type === "files" && !draft.path?.trim()) push("path", "укажите путь на сервере");
-  if (draft.type === "mysql") {
-    if (!draft.mysql?.user.trim()) push("mysql.user", "укажите пользователя");
-    if (!draft.mysql?.database.trim()) push("mysql.database", "укажите базу");
-    if (!draft.mysql?.password_env.trim()) push("mysql.password_env", "укажите имя переменной");
+  if (draft.type === "mysql" || draft.type === "postgres") {
+    const key = draft.type;
+    const db = draft[key];
+    if (!db?.user.trim()) push(`${key}.user`, "укажите пользователя");
+    if (!db?.database.trim()) push(`${key}.database`, "укажите базу");
+    if (!db?.password_env.trim()) push(`${key}.password_env`, "укажите имя переменной");
   }
 
   const localFreqs = Object.keys(draft.local) as Freq[];
@@ -245,23 +248,26 @@ export function TaskEditorPage() {
     [tasksQuery.data, index],
   );
 
+  const isDb = draft?.type === "mysql" || draft?.type === "postgres";
+  const dbKey = draft?.type === "postgres" ? "postgres" : "mysql";
+
   const passwordName =
-    draft?.mysql?.password_env || (draft ? taskPasswordName(draft.name) : "");
+    (draft && draft[dbKey]?.password_env) || (draft ? taskPasswordName(draft.name) : "");
 
   const normalized = useMemo(() => {
     if (!draft) return null;
-    if (draft.type !== "mysql") return draft;
+    if (!isDb) return draft;
     return {
       ...draft,
-      mysql: {
+      [dbKey]: {
         host: "localhost",
         user: "",
         database: "",
-        ...draft.mysql,
+        ...draft[dbKey],
         password_env: passwordName,
       },
     };
-  }, [draft, passwordName]);
+  }, [draft, passwordName, isDb, dbKey]);
 
   const candidate = useMemo(() => {
     if (!tasksQuery.data || !normalized || index < 0) return null;
@@ -307,10 +313,10 @@ export function TaskEditorPage() {
 
   const passwordSet = secretIsSet(secretsQuery.data, passwordName);
   const secretIssues = useMemo<Issue[]>(() => {
-    if (!draft || draft.type !== "mysql") return [];
+    if (!draft || !isDb) return [];
     if (passwordSet || password.trim()) return [];
-    return [{ path: "mysql.password_env", message: "задайте пароль" }];
-  }, [draft, passwordSet, password]);
+    return [{ path: `${dbKey}.password_env`, message: "задайте пароль" }];
+  }, [draft, isDb, dbKey, passwordSet, password]);
 
   const issues = useMemo(
     () => dedupe([...localIssues, ...secretIssues, ...serverIssues]),
@@ -349,6 +355,8 @@ export function TaskEditorPage() {
 
   const clients = clientsQuery.data.clients;
   const defaults = settingsQuery.data.keep_defaults;
+  const db = draft[dbKey];
+  const dbLabel = draft.type === "postgres" ? "PostgreSQL" : "MySQL";
   const mirror = draft.type === "s3";
   const expectedType = mirror ? "s3" : "ssh";
   const clientOptions = Object.entries(clients).filter(([, client]) => client.type === expectedType);
@@ -360,19 +368,22 @@ export function TaskEditorPage() {
       current?.type === wanted
         ? draft.client
         : (Object.entries(clients).find(([, item]) => item.type === wanted)?.[0] ?? "");
+    const key = type === "postgres" ? "postgres" : "mysql";
+    const needsBlock = (type === "mysql" || type === "postgres") && !draft[key];
     setDraft({
       ...draft,
       type,
       client,
-      mysql:
-        type === "mysql" && !draft.mysql
-          ? {
+      ...(needsBlock
+        ? {
+            [key]: {
               host: "localhost",
               user: "",
               database: "",
               password_env: taskPasswordName(draft.name),
-            }
-          : draft.mysql,
+            },
+          }
+        : {}),
     });
   };
 
@@ -380,7 +391,7 @@ export function TaskEditorPage() {
     if (!candidate) return;
     try {
       const changes: Record<string, string> = {};
-      if (draft.type === "mysql" && password.trim()) {
+      if (isDb && password.trim()) {
         changes[passwordName] = password.trim();
       }
       const result = await save.mutateAsync({
@@ -449,12 +460,12 @@ export function TaskEditorPage() {
                     setDraft({
                       ...draft,
                       name: value,
-                      mysql:
-                        draft.mysql &&
-                        (!draft.mysql.password_env ||
-                          draft.mysql.password_env === auto)
-                          ? { ...draft.mysql, password_env: taskPasswordName(value) }
-                          : draft.mysql,
+                      [dbKey]:
+                        draft[dbKey] &&
+                        (!draft[dbKey].password_env ||
+                          draft[dbKey].password_env === auto)
+                          ? { ...draft[dbKey], password_env: taskPasswordName(value) }
+                          : draft[dbKey],
                     });
                   }}
                   placeholder="site1-files"
@@ -465,6 +476,7 @@ export function TaskEditorPage() {
                   items={[
                     { value: "files", label: "Файлы" },
                     { value: "mysql", label: "MySQL" },
+                    { value: "postgres", label: "PostgreSQL" },
                     { value: "s3", label: "Облачное хранилище" },
                   ]}
                   value={draft.type}
@@ -476,6 +488,7 @@ export function TaskEditorPage() {
                   <SelectContent>
                     <SelectItem value="files">Файлы</SelectItem>
                     <SelectItem value="mysql">MySQL</SelectItem>
+                    <SelectItem value="postgres">PostgreSQL</SelectItem>
                     <SelectItem value="s3">Облачное хранилище</SelectItem>
                   </SelectContent>
                 </Select>
@@ -527,46 +540,46 @@ export function TaskEditorPage() {
             </div>
           </Card>
 
-          {draft.type === "mysql" ? (
+          {isDb ? (
             <Card className="p-5">
-              <SectionLabel>MySQL</SectionLabel>
+              <SectionLabel>{dbLabel}</SectionLabel>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Пользователь" error={error("mysql.user")}>
+                <Field label="Пользователь" error={error(`${dbKey}.user`)}>
                   <Input
-                    value={draft.mysql?.user ?? ""}
+                    value={db?.user ?? ""}
                     onChange={(event) =>
                       setDraft({
                         ...draft,
-                        mysql: { ...(draft.mysql ?? { host: "localhost", user: "", database: "", password_env: "" }), user: event.target.value },
+                        [dbKey]: { ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }), user: event.target.value },
                       })
                     }
                   />
                 </Field>
-                <Field label="База" error={error("mysql.database")}>
+                <Field label="База" error={error(`${dbKey}.database`)}>
                   <Input
-                    value={draft.mysql?.database ?? ""}
+                    value={db?.database ?? ""}
                     onChange={(event) =>
                       setDraft({
                         ...draft,
-                        mysql: { ...(draft.mysql ?? { host: "localhost", user: "", database: "", password_env: "" }), database: event.target.value },
+                        [dbKey]: { ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }), database: event.target.value },
                       })
                     }
                   />
                 </Field>
-                <Field label="Хост" error={error("mysql.host")}>
+                <Field label="Хост" error={error(`${dbKey}.host`)}>
                   <Input
-                    value={draft.mysql?.host ?? "localhost"}
+                    value={db?.host ?? "localhost"}
                     onChange={(event) =>
                       setDraft({
                         ...draft,
-                        mysql: { ...(draft.mysql ?? { host: "localhost", user: "", database: "", password_env: "" }), host: event.target.value },
+                        [dbKey]: { ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }), host: event.target.value },
                       })
                     }
                   />
                 </Field>
                 <Field
-                  label="Пароль MySQL"
-                  error={error("mysql.password_env")}
+                  label={`Пароль ${dbLabel}`}
+                  error={error(`${dbKey}.password_env`)}
                   hint={`${passwordName} · ${passwordSet ? "задана" : "не задана"}`}
                 >
                   <Input
@@ -608,7 +621,7 @@ export function TaskEditorPage() {
                 label="Исключения"
                 error={error("exclude")}
                 hint={
-                  draft.type === "mysql"
+                  isDb
                     ? "по одной таблице на строку: таблица или база.таблица, например sessions"
                     : "по одному шаблону на строку, например node_modules/"
                 }
@@ -626,7 +639,7 @@ export function TaskEditorPage() {
                     });
                   }}
                   placeholder={
-                    draft.type === "mysql"
+                    isDb
                       ? "sessions\nlogs\nshop.cache_items"
                       : "node_modules/\nvendor/\ncache/"
                   }

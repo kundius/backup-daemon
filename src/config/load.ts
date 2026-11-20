@@ -153,6 +153,7 @@ export function requiredEnv(config: LoadedConfig): string[] {
   }
   for (const task of config.tasks) {
     if (task.mysql) names.add(task.mysql.password_env);
+    if (task.postgres) names.add(task.postgres.password_env);
   }
   if (config.settings.s3_target) {
     const target = config.settings.s3_target;

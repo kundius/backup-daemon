@@ -4,8 +4,12 @@ import { hasSecret } from "../config/secrets.ts";
 import { resolveS3Target } from "../config/target.ts";
 import {
   MYSQL_CHECK,
+  PG_CHECK,
   RCLONE_NET,
   mysqlDefaultsFile,
+  postgresConnection,
+  postgresRemote,
+  postgresStdin,
   rcloneEnv,
   sourceRemote,
   targetRemote,
@@ -18,7 +22,23 @@ export interface CheckItem {
   detail: string;
 }
 
-const TOOLS = ["rsync", "mysqldump", "mysql"];
+const TOOLS_BY_TYPE: Record<string, string[]> = {
+  files: ["rsync"],
+  mysql: ["mysqldump", "mysql"],
+  postgres: ["pg_dump", "psql"],
+};
+
+const TOOL_ORDER = ["rsync", "mysqldump", "mysql", "pg_dump", "psql"];
+
+function clientTools(config: LoadedConfig, clientName: string): string[] {
+  const needed = new Set<string>();
+  for (const task of config.tasks) {
+    if (task.client !== clientName) continue;
+    for (const tool of TOOLS_BY_TYPE[task.type] ?? []) needed.add(tool);
+  }
+  if (needed.size === 0) needed.add("rsync");
+  return TOOL_ORDER.filter((tool) => needed.has(tool));
+}
 
 export function checkEnv(config: LoadedConfig): CheckItem[] {
   return requiredEnv(config).map((name) => ({
@@ -77,8 +97,9 @@ export async function checkClient(
     return items;
   }
 
+  const tools = clientTools(config, clientName);
   try {
-    const script = `for t in ${TOOLS.join(" ")}; do command -v $t >/dev/null 2>&1 || echo missing:$t; done`;
+    const script = `for t in ${tools.join(" ")}; do command -v $t >/dev/null 2>&1 || echo missing:$t; done`;
     const result = await runAsync(sshArgv(client, script));
     const missing = result.stdout
       .toString("utf8")
@@ -90,7 +111,7 @@ export async function checkClient(
       ok: missing.length === 0,
       detail: missing.length
         ? `нет на сервере: ${missing.join(", ")}`
-        : `есть ${TOOLS.join(", ")}`,
+        : `есть ${tools.join(", ")}`,
     });
   } catch (error) {
     items.push({
@@ -120,6 +141,32 @@ export async function checkClient(
     } catch (error) {
       items.push({
         label: `${task.name}: MySQL`,
+        ok: false,
+        detail: (error as Error).message,
+      });
+    }
+  }
+
+  for (const task of config.tasks) {
+    if (task.client !== clientName || task.type !== "postgres" || !task.postgres) {
+      continue;
+    }
+    try {
+      const remote = postgresRemote([...PG_CHECK, ...postgresConnection(task.postgres)]);
+      const result = await runAsync(sshArgv(client, remote), {
+        input: postgresStdin(task.postgres),
+      });
+      const ok = result.stdout.toString("utf8").trim() === "1";
+      items.push({
+        label: `${task.name}: PostgreSQL`,
+        ok,
+        detail: ok
+          ? `подключение к базе ${task.postgres.database} работает`
+          : "неожиданный ответ сервера",
+      });
+    } catch (error) {
+      items.push({
+        label: `${task.name}: PostgreSQL`,
         ok: false,
         detail: (error as Error).message,
       });

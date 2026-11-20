@@ -72,6 +72,7 @@ export function secretUsage(config: LoadedConfig): Map<string, string[]> {
   }
   for (const task of config.tasks) {
     if (task.mysql) addUsage(map, task.mysql.password_env, `задача ${task.name}`);
+    if (task.postgres) addUsage(map, task.postgres.password_env, `задача ${task.name}`);
   }
   return map;
 }

@@ -1,4 +1,4 @@
-export const FREQS = ["daily", "weekly", "monthly"] as const;
+export const FREQS = ["daily", "weekly", "monthly", "quarterly"] as const;
 export type Freq = (typeof FREQS)[number];
 
 export const WEEKDAYS: Record<string, number> = {
@@ -15,18 +15,21 @@ export const DEFAULT_AT: Record<Freq, string> = {
   daily: "03:00",
   weekly: "sun 03:00",
   monthly: "1 03:00",
+  quarterly: "1 03:00",
 };
 
 export const PERIOD_DAYS: Record<Freq, number> = {
   daily: 1,
   weekly: 7,
   monthly: 31,
+  quarterly: 92,
 };
 
 export const STAMP_PATTERNS: Record<Freq, RegExp> = {
   daily: /^\d{4}-\d{2}-\d{2}$/,
   weekly: /^\d{4}-W\d{2}$/,
   monthly: /^\d{4}-\d{2}$/,
+  quarterly: /^\d{4}-Q[1-4]$/,
 };
 
 const TIME_RE = /^(\d{1,2}):(\d{2})$/;
@@ -45,6 +48,7 @@ const FREQ_LABELS: Record<Freq, string> = {
   daily: "daily",
   weekly: "weekly",
   monthly: "monthly",
+  quarterly: "quarterly",
 };
 
 export function parseAt(freq: Freq, at: unknown): Schedule {
@@ -68,7 +72,7 @@ export function parseAt(freq: Freq, at: unknown): Schedule {
     weekday = WEEKDAYS[parts[0].toLowerCase()];
     timeText = parts[1];
   } else if (
-    freq === "monthly" &&
+    (freq === "monthly" || freq === "quarterly") &&
     parts.length === 2 &&
     /^\d+$/.test(parts[0]) &&
     Number(parts[0]) >= 1 &&
@@ -118,6 +122,32 @@ export function lastSlot(schedule: Schedule, now: Date): Date {
     return base;
   }
 
+  if (schedule.freq === "quarterly") {
+    const month = Math.floor(now.getMonth() / 3) * 3;
+    const day = schedule.day ?? 1;
+    let slot = new Date(
+      now.getFullYear(),
+      month,
+      day,
+      schedule.hour,
+      schedule.minute,
+      0,
+      0,
+    );
+    if (slot > now) {
+      slot = new Date(
+        now.getFullYear(),
+        month - 3,
+        day,
+        schedule.hour,
+        schedule.minute,
+        0,
+        0,
+      );
+    }
+    return slot;
+  }
+
   base.setDate(schedule.day ?? 1);
   if (base > now) {
     const prevMonthLastDay = new Date(now.getFullYear(), now.getMonth(), 0);
@@ -148,6 +178,9 @@ export function slotStamp(freq: Freq, slot: Date): string {
     const { year, week } = isoWeek(slot);
     return `${year}-W${pad(week)}`;
   }
+  if (freq === "quarterly") {
+    return `${slot.getFullYear()}-Q${Math.floor(slot.getMonth() / 3) + 1}`;
+  }
   return `${slot.getFullYear()}-${pad(slot.getMonth() + 1)}`;
 }
 
@@ -167,5 +200,8 @@ export function describeSchedule(freq: Freq, at: string): string {
     return `${names[day] ?? day} в ${time}`;
   }
   const [day, time] = at.split(/\s+/);
+  if (freq === "quarterly") {
+    return `${day}-го числа первого месяца квартала в ${time}`;
+  }
   return `${day}-го числа в ${time}`;
 }

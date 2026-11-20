@@ -178,6 +178,14 @@ export function TaskDetailPage() {
                   </dd>
                 </div>
               ) : null}
+              {item.postgres ? (
+                <div className="flex justify-between gap-3 sm:block">
+                  <dt className="text-xs text-faint">База</dt>
+                  <dd className="font-mono text-xs">
+                    {item.postgres.user}@{item.postgres.host}/{item.postgres.database}
+                  </dd>
+                </div>
+              ) : null}
               {item.exclude.length ? (
                 <div className="flex justify-between gap-3 sm:block">
                   <dt className="text-xs text-faint">Исключения</dt>

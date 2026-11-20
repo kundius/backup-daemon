@@ -169,6 +169,7 @@ export function SettingsPage() {
             <Row label="Ежедневно" value={`${data.keep_defaults.daily} копий`} />
             <Row label="Еженедельно" value={`${data.keep_defaults.weekly} копий`} />
             <Row label="Ежемесячно" value={`${data.keep_defaults.monthly} копий`} />
+            <Row label="Ежеквартально" value={`${data.keep_defaults.quarterly} копий`} />
           </dl>
         </Card>
 

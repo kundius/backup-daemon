@@ -41,7 +41,7 @@ chmod 600 .env
 ## Запуск
 
 ```bash
-npm run backup -- check          # доступы, SSH, MySQL, S3
+npm run backup -- check          # доступы, SSH, базы, S3
 npm run backup -- status         # состояние задач в терминале
 npm run backup -- run            # выполнить всё сейчас
 npm run backup -- run --task site1-files --side local
@@ -81,7 +81,7 @@ state/backup.log                        # журнал
 state/config-history/                   # версии конфигов
 ```
 
-В S3: `<bucket>/<клиент>/<задача>/<частота>/<метка>.tar.gz|.sql.gz`.
+В S3: `<bucket>/<клиент>/<задача>/<частота>/<метка>.tar.gz|.sql.gz|.pgdump`.
 
 ## Разработка и тесты
 

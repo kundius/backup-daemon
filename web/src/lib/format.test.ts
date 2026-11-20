@@ -104,6 +104,13 @@ describe("nextRun", () => {
     const next = nextRun("monthly", "", now);
     expect(next.getMonth()).toBe(11);
   });
+
+  it("ежеквартальный — в следующем квартале", () => {
+    const next = nextRun("quarterly", "", now);
+    expect(next.getMonth()).toBe(0);
+    expect(next.getFullYear()).toBe(2027);
+    expect(next.getDate()).toBe(1);
+  });
 });
 
 describe("formatNextRun", () => {

@@ -18,7 +18,7 @@ export const VERSION = "0.2.0";
 const HELP = `Использование: node src/main.ts <команда> [опции]
 
 Команды:
-  check              проверить конфиги, переменные, SSH, MySQL и S3
+  check              проверить конфиги, переменные, SSH, базы и S3
   status             состояние всех задач
   run                выполнить задачи сейчас
   daemon             работать по расписанию и отдавать веб-интерфейс
@@ -27,7 +27,7 @@ const HELP = `Использование: node src/main.ts <команда> [о�
   --config-dir <путь>   каталог конфигов (по умолчанию config)
   --task <имя>          только одна задача
   --side local|s3       только одна сторона
-  --freq daily|weekly|monthly
+  --freq daily|weekly|monthly|quarterly
   -h, --help
 `;
 

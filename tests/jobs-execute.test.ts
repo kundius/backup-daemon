@@ -59,6 +59,12 @@ tasks:
     mysql: {user: root, database: shop, password_env: DB_PASS, port: 3307}
     local: {daily: {keep: 1}}
     s3: {daily: {keep: 1}}
+  - name: blog-db
+    type: postgres
+    client: site1
+    postgres: {user: blog, database: blog, password_env: BLOG_PWD}
+    local: {daily: {keep: 1}}
+    s3: {daily: {keep: 1}}
   - name: site1-mirror
     type: s3
     client: cloud
@@ -313,6 +319,90 @@ describe("local/mysql", () => {
     await expect(
       execute(limited, task("shop-db"), "local", target(), new Date("2026-11-18T03:30:00Z")),
     ).resolves.toBeDefined();
+  });
+});
+
+describe("local/postgres", () => {
+  const PGDUMP = "PGDMP\u0001 custom dump";
+
+  it("снимает дамп pg_dump по ssh и публикует снимок", async () => {
+    spawnMock.mockImplementation(() => fakeChild(PGDUMP, 0) as never);
+    const t = task("blog-db");
+    const result = await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
+    expect(result).toBe("daily/2026-11-18");
+
+    const final = path.join(taskRoot(fixture.localRoot, t), "daily", "2026-11-18");
+    expect(fs.readFileSync(path.join(final, "dump.pgdump"), "utf8")).toBe(PGDUMP);
+    expect(JSON.parse(fs.readFileSync(path.join(final, "meta.json"), "utf8"))).toMatchObject({
+      kind: "postgres",
+      database: "blog",
+    });
+
+    const argv = spawnMock.mock.calls[0][1] as string[];
+    const remote = argv[argv.length - 1];
+    expect(remote).toContain("pg_dump");
+    expect(remote).toContain("-Fc");
+    expect(remote).toContain("--no-owner");
+    expect(remote).toContain("--no-acl");
+    expect(remote).toContain("blog");
+    expect(remote).not.toContain("значение-BLOG_PWD");
+  });
+
+  it("пароль передаётся через stdin, исключения — через --exclude-table", async () => {
+    let stdin = "";
+    spawnMock.mockImplementation(() => {
+      const child = fakeChild(PGDUMP, 0) as { stdin: PassThrough };
+      child.stdin.on("data", (chunk: Buffer) => (stdin += chunk.toString("utf8")));
+      return child as never;
+    });
+    const t = { ...task("blog-db"), exclude: ["sessions", "public.logs"] };
+    await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
+
+    expect(stdin).toBe("значение-BLOG_PWD\n");
+    const argv = spawnMock.mock.calls[0][1] as string[];
+    const remote = argv[argv.length - 1];
+    expect(remote).toContain("--exclude-table=sessions");
+    expect(remote).toContain("--exclude-table=public.logs");
+  });
+
+  it("ненулевой код pg_dump — ошибка с текстом stderr", async () => {
+    spawnMock.mockImplementation(() => fakeChild("", 1, "password authentication failed") as never);
+    await expect(
+      execute(config, task("blog-db"), "local", target(), new Date("2026-11-18T03:30:00Z")),
+    ).rejects.toThrow(/pg_dump завершился с кодом 1: password authentication failed/);
+  });
+
+  it("вывод без заголовка PGDMP считается неполным", async () => {
+    spawnMock.mockImplementation(() => fakeChild("обрыв", 0) as never);
+    await expect(
+      execute(config, task("blog-db"), "local", target(), new Date("2026-11-18T03:30:00Z")),
+    ).rejects.toThrow(/дамп неполный/);
+  });
+
+  it("задача postgres без блока postgres — ошибка", async () => {
+    const broken = { name: "x", type: "postgres", client: "site1", enabled: true, exclude: [], local: {}, s3: {} } as unknown as Task;
+    await expect(
+      execute(config, broken, "local", target(), new Date("2026-11-18T03:30:00Z")),
+    ).rejects.toThrow(/не задан блок postgres/);
+  });
+});
+
+describe("s3/postgres", () => {
+  it("загружает pgdump из последнего снимка", async () => {
+    spawnMock.mockImplementation(() => fakeChild("PGDMP", 0) as never);
+    await execute(config, task("blog-db"), "local", target(), new Date("2026-11-18T03:30:00Z"));
+    runMock.mockClear();
+    const result = await execute(
+      config,
+      task("blog-db"),
+      "s3",
+      target("daily", 1),
+      new Date("2026-11-18T03:30:00Z"),
+    );
+    expect(result).toMatch(/2026-11-18\.pgdump из снимка daily\/2026-11-18/);
+    const copy = runMock.mock.calls.find((call) => call[0][1] === "copyto");
+    expect(copy?.[0][2]).toMatch(/dump\.pgdump$/);
+    expect(copy?.[0][3]).toMatch(/2026-11-18\.pgdump$/);
   });
 });
 
