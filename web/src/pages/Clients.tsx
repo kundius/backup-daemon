@@ -34,7 +34,6 @@ function blank(kind: "ssh" | "s3"): Client {
         type: "s3",
         endpoint: "",
         bucket: "",
-        prefix: "",
         access_key_env: "",
         secret_key_env: "",
       };
@@ -368,12 +367,13 @@ function ClientForm({
                   }
                 />
               </Field>
-              <Field label="Префикс">
+              <Field label="Регион">
                 <Input
-                  value={client.prefix ?? ""}
+                  value={client.region ?? ""}
                   onChange={(event) =>
-                    setDraft({ ...draft, client: { ...client, prefix: event.target.value } })
+                    setDraft({ ...draft, client: { ...client, region: event.target.value } })
                   }
+                  placeholder="например ru-1"
                 />
               </Field>
               <Field

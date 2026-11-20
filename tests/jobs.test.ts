@@ -51,7 +51,7 @@ describe("имена объектов в S3", () => {
     expect(archivePattern("quarterly").test("2026-Q5.tar.gz")).toBe(false);
   });
 
-  it("собирает путь без префикса", () => {
+  it("собирает путь клиент/задача/частота", () => {
     expect(targetRemote(config(), "site", "weekly")).toBe(
       ":s3:b/site/weekly",
     );

@@ -138,8 +138,7 @@ export function rcloneEnv(target: S3TargetValues): NodeJS.ProcessEnv {
 }
 
 export function sourceRemote(target: S3Client): string {
-  const prefix = (target.prefix ?? "").replace(/^\/+|\/+$/g, "");
-  return `:s3:${target.bucket}${prefix ? `/${prefix}` : ""}`;
+  return `:s3:${target.bucket}`;
 }
 
 export function targetRemote(config: LoadedConfig, ...parts: string[]): string {

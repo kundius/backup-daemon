@@ -78,7 +78,6 @@ clients:
     type: s3
     endpoint: https://s3.legacy.example.com
     bucket: legacy-media
-    prefix: ""
     region: ru-central-1
     provider: Other
     access_key_env: LEGACY_S3_KEY

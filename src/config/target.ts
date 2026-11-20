@@ -1,7 +1,7 @@
 import type { S3Client, S3Target } from "../../shared/schemas.ts";
 import { hasSecret, secret } from "./secrets.ts";
 
-export type S3TargetValues = Omit<S3Client, "type" | "prefix">;
+export type S3TargetValues = Omit<S3Client, "type">;
 
 export function resolveS3Target(target: S3Target): S3TargetValues {
   return {

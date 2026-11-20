@@ -83,7 +83,6 @@ clients:
     type: s3
     endpoint: https://s3.cloud.example
     bucket: cloud-bucket
-    prefix: /site/
     region: ru-1
     access_key_env: CLOUD_KEY
     secret_key_env: CLOUD_SECRET
@@ -142,12 +141,11 @@ afterEach(() => {
 });
 
 describe("рабочие конфиги для S3", () => {
-  it("sourceRemote без префикса и с ним", () => {
-    expect(sourceRemote({ bucket: "b", prefix: "/a/b/" } as S3Client)).toBe(":s3:b/a/b");
+  it("sourceRemote берёт весь бакет", () => {
     expect(sourceRemote({ bucket: "b" } as S3Client)).toBe(":s3:b");
   });
 
-  it("targetRemote собирает путь из префикса и частей", () => {
+  it("targetRemote собирает путь из частей", () => {
     expect(targetRemote(config, "site1", "", "daily")).toBe(":s3:my-backups/site1/daily");
   });
 
@@ -419,7 +417,7 @@ describe("local/s3 (зеркало)", () => {
     expect(result).toBe("daily/2026-11-18");
 
     const [syncArgv, syncOptions] = runMock.mock.calls[0];
-    expect(syncArgv.slice(0, 3)).toEqual(["rclone", "sync", ":s3:cloud-bucket/site"]);
+    expect(syncArgv.slice(0, 3)).toEqual(["rclone", "sync", ":s3:cloud-bucket"]);
     expect(syncArgv[3]).toBe(mirrorRoot(fixture.localRoot, t));
     expect(syncOptions?.env?.RCLONE_S3_REGION).toBe("ru-1");
 

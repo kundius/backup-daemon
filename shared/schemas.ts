@@ -49,7 +49,6 @@ export interface S3Client {
   type: "s3";
   endpoint: string;
   bucket: string;
-  prefix?: string;
   region?: string;
   provider?: string;
   access_key_env: string;
@@ -115,7 +114,6 @@ export interface Settings {
 const s3Fields = {
   endpoint: z.string().min(1),
   bucket: z.string().min(1),
-  prefix: z.string().optional(),
   region: z.string().optional(),
   provider: z.string().optional(),
   access_key_env: z.string().min(1),
