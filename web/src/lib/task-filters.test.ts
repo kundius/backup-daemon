@@ -3,21 +3,21 @@ import { describe, expect, it } from "vitest";
 import type { Task } from "@shared/schemas";
 
 import {
-  clientOptions,
   filterTasks,
+  projectOptions,
   hasActiveFilters,
   TYPE_OPTIONS,
   type TaskFilters,
 } from "./task-filters";
 
 const tasks = [
-  { name: "Site-Files", type: "files", client: "site1" },
-  { name: "shop-db", type: "mysql", client: "site1" },
-  { name: "cloud-mirror", type: "s3", client: "Cloud" },
-  { name: "blog", type: "files", client: "anna" },
+  { project: "site1", name: "files", type: "files" },
+  { project: "site1", name: "shop-db", type: "mysql" },
+  { project: "Cloud", name: "mirror", type: "s3" },
+  { project: "anna", name: "blog", type: "files" },
 ] as unknown as Task[];
 
-const EMPTY: TaskFilters = { query: "", types: [], client: "" };
+const EMPTY: TaskFilters = { query: "", types: [], project: "" };
 
 describe("TYPE_OPTIONS", () => {
   it("подписывает типы задач", () => {
@@ -30,9 +30,9 @@ describe("TYPE_OPTIONS", () => {
   });
 });
 
-describe("clientOptions", () => {
-  it("уникальные клиенты, отсортированные по-русски", () => {
-    expect(clientOptions(tasks).map((option) => option.value)).toEqual([
+describe("projectOptions", () => {
+  it("уникальные проекты, отсортированные по-русски", () => {
+    expect(projectOptions(tasks).map((option) => option.value)).toEqual([
       "anna",
       "Cloud",
       "site1",
@@ -45,9 +45,13 @@ describe("filterTasks", () => {
     expect(filterTasks(tasks, EMPTY)).toHaveLength(4);
   });
 
-  it("поиск по имени без учёта регистра и пробелов", () => {
+  it("поиск по проекту и имени без учёта регистра и пробелов", () => {
     expect(filterTasks(tasks, { ...EMPTY, query: "  SITE " }).map((t) => t.name)).toEqual([
-      "Site-Files",
+      "files",
+      "shop-db",
+    ]);
+    expect(filterTasks(tasks, { ...EMPTY, query: "  FILES " }).map((t) => t.name)).toEqual([
+      "files",
     ]);
   });
 
@@ -55,14 +59,14 @@ describe("filterTasks", () => {
     expect(filterTasks(tasks, { ...EMPTY, types: ["files", "s3"] })).toHaveLength(3);
   });
 
-  it("фильтр по клиенту — точное совпадение", () => {
-    expect(filterTasks(tasks, { ...EMPTY, client: "site1" })).toHaveLength(2);
-    expect(filterTasks(tasks, { ...EMPTY, client: "site" })).toHaveLength(0);
+  it("фильтр по проекту — точное совпадение", () => {
+    expect(filterTasks(tasks, { ...EMPTY, project: "site1" })).toHaveLength(2);
+    expect(filterTasks(tasks, { ...EMPTY, project: "site" })).toHaveLength(0);
   });
 
   it("комбинация фильтров", () => {
     expect(
-      filterTasks(tasks, { query: "shop", types: ["mysql"], client: "site1" }).map((t) => t.name),
+      filterTasks(tasks, { query: "shop", types: ["mysql"], project: "site1" }).map((t) => t.name),
     ).toEqual(["shop-db"]);
   });
 });
@@ -73,6 +77,6 @@ describe("hasActiveFilters", () => {
     expect(hasActiveFilters({ ...EMPTY, query: "   " })).toBe(false);
     expect(hasActiveFilters({ ...EMPTY, query: "a" })).toBe(true);
     expect(hasActiveFilters({ ...EMPTY, types: ["s3"] })).toBe(true);
-    expect(hasActiveFilters({ ...EMPTY, client: "x" })).toBe(true);
+    expect(hasActiveFilters({ ...EMPTY, project: "x" })).toBe(true);
   });
 });

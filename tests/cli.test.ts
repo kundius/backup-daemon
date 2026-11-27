@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, VERSION } from "../src/cli.ts";
 import { checkAll } from "../src/engine/check.ts";
 import { execute } from "../src/engine/jobs.ts";
+import { LOCAL_ROOT_MARKER } from "../src/engine/paths.ts";
 import { startWebServer } from "../src/server.ts";
-import { makeFixture, TASKS, type Fixture } from "./support.ts";
+import { makeFixture, PROJECTS, type Fixture } from "./support.ts";
 
 vi.mock("../src/config/secrets.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/config/secrets.ts")>()),
@@ -35,7 +36,12 @@ function dirArgs(...rest: string[]): string[] {
 }
 
 beforeEach(() => {
-  fixture = makeFixture({ tasks: TASKS.replace("    local:", "    s3:\n      weekly: {keep: 2}\n    local:") });
+  fixture = makeFixture({
+    projects: PROJECTS.replace(
+      "        local:",
+      '        s3:\n          every: 1w\n          at: "sun 03:00"\n        local:',
+    ),
+  });
   out = [];
   err = [];
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -80,13 +86,13 @@ describe("разбор команд", () => {
   });
 
   it("битый конфиг печатает ошибки по полям — код 2", async () => {
-    fixture.write("tasks", "tasks:\n  - name: \"\"\n    type: ftp\n    client: x\n");
+    fixture.write("projects", "projects:\n  p:\n    sources: {}\n    tasks:\n      - name: \"\"\n        type: ftp\n        source: x\n");
     expect(await main(["status", ...dirArgs()])).toBe(2);
     expect(err.join("\n")).toMatch(/Ошибка конфига/);
   });
 
   it("битый YAML без issues тоже даёт код 2", async () => {
-    fixture.write("tasks", "tasks: [сломано");
+    fixture.write("projects", "projects: [сломано");
     expect(await main(["status", ...dirArgs()])).toBe(2);
     expect(err.length).toBeGreaterThan(0);
   });
@@ -97,7 +103,7 @@ describe("status", () => {
     expect(await main(["status", ...dirArgs()])).toBe(0);
     const table = out.join("\n");
     expect(table).toMatch(/ЗАДАЧА/);
-    expect(table).toMatch(/site1-files/);
+    expect(table).toMatch(/site1\/files/);
     expect(table).toMatch(/local/);
     expect(table).toMatch(/s3/);
   });
@@ -131,25 +137,29 @@ describe("run", () => {
     expect(err.join("\n")).toMatch(/--side/);
   });
 
-  it("неверная частота — код 2", async () => {
-    expect(await main(["run", "--freq", "hourly", ...dirArgs()])).toBe(2);
-    expect(err.join("\n")).toMatch(/--freq/);
-  });
-
   it("фильтры без совпадений — код 2", async () => {
     expect(await main(["run", "--task", "нет", ...dirArgs()])).toBe(2);
     expect(err.join("\n")).toMatch(/Нет задач/);
   });
 
   it("запускает выбранные задачи и возвращает 0", async () => {
-    expect(await main(["run", "--task", "site1-files", "--side", "local", ...dirArgs()])).toBe(0);
+    expect(await main(["run", "--task", "site1/files", "--side", "local", ...dirArgs()])).toBe(0);
     expect(execute).toHaveBeenCalledTimes(1);
     expect(vi.mocked(execute).mock.calls[0][2]).toBe("local");
   });
 
   it("неудачный запуск — код 1", async () => {
     vi.mocked(execute).mockRejectedValue(new Error("сбой"));
-    expect(await main(["run", "--freq", "daily", ...dirArgs()])).toBe(1);
+    expect(await main(["run", "--task", "site1/files", ...dirArgs()])).toBe(1);
+  });
+
+  it("без смонтированного тома — код 1 и ничего не запускает", async () => {
+    (await import("node:fs")).rmSync(
+      `${fixture.localRoot}/${LOCAL_ROOT_MARKER}`,
+    );
+    expect(await main(["run", ...dirArgs()])).toBe(1);
+    expect(err.join("\n")).toMatch(/Смонтируйте том/);
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("параллельный запуск заблокирован lock-файлом", async () => {
@@ -162,6 +172,15 @@ describe("run", () => {
 });
 
 describe("daemon", () => {
+  it("без смонтированного тома — код 1 и панель не поднимается", async () => {
+    (await import("node:fs")).rmSync(
+      `${fixture.localRoot}/${LOCAL_ROOT_MARKER}`,
+    );
+    expect(await main(["daemon", ...dirArgs()])).toBe(1);
+    expect(err.join("\n")).toMatch(/Смонтируйте том/);
+    expect(startWebServer).not.toHaveBeenCalled();
+  });
+
   it("запускает расписание и веб-сервер, по SIGTERM останавливается", async () => {
     const pending = main(["daemon", ...dirArgs()]);
     await new Promise((resolve) => setTimeout(resolve, 100));

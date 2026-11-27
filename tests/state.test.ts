@@ -48,6 +48,34 @@ describe("State", () => {
     expect(again.get("site/daily")).toEqual({ last_success: "2026-11-01", attempts: 2 });
   });
 
+  it("мигрирует старые ключи с частотой", () => {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        jobs: {
+          "site/local/daily": {
+            last_success: "2026-11-18T03:00:00.000Z",
+            last_success_at: "2026-11-18T03:05:00.000Z",
+            runs: [run("2026-11-18T03:05:00.000Z")],
+          },
+          "site/local/weekly": {
+            last_success: "2026-11-17T03:00:00.000Z",
+            last_success_at: "2026-11-17T03:05:00.000Z",
+            runs: [run("2026-11-17T03:05:00.000Z")],
+          },
+          "other/s3/monthly": {
+            last_success: "2026-11-01T03:00:00.000Z",
+          },
+        },
+      }),
+    );
+    const state = new State(file);
+    expect(state.get("site/local").last_success).toBe("2026-11-18T03:00:00.000Z");
+    expect(state.get("site/local").runs).toHaveLength(2);
+    expect(state.get("other/s3").last_success).toBe("2026-11-01T03:00:00.000Z");
+    expect(state.all()).not.toHaveProperty("site/local/daily");
+  });
+
   it("null и undefined удаляют поле", () => {
     const state = new State(file);
     state.update("k", { attempts: 2, last_error: "x" });

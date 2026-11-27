@@ -63,8 +63,8 @@ describe("api: чтение", () => {
 
   it("задача кодирует имя в пути", async () => {
     route(() => reply({ json: { task: {}, snapshots: [] } }));
-    await api.task("site 1/x");
-    expect(calls[0].url).toBe("/api/tasks/site%201%2Fx");
+    await api.task("site 1", "x/y");
+    expect(calls[0].url).toBe("/api/projects/site%201/tasks/x%2Fy");
   });
 
   it("текстовый ответ возвращается строкой", async () => {
@@ -77,7 +77,7 @@ describe("api: чтение", () => {
       if (url === "/api/session") return reply({ json: { token: "t" } });
       return reply({ status: 422, json: { issues: [{ path: "a", message: "b" }] } });
     });
-    const error = await api.validate("tasks", []).catch((e: unknown) => e);
+    const error = await api.validate("projects", []).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiErr).status).toBe(422);
     expect((error as ApiErr).payload).toEqual({ issues: [{ path: "a", message: "b" }] });

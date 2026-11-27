@@ -5,18 +5,19 @@ import { finished } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 
 import {
-  STAMP_PATTERNS,
-  slotStamp,
-  type Freq,
-  type Schedule,
+  FREQS,
+  keepByRetention,
+  parseStamp,
+  stampOf,
+  type Cadence,
+  type Retention,
 } from "../../shared/schedule.ts";
 import type {
   MysqlConfig,
   PostgresConfig,
-  S3Client,
   S3Connection,
   S3Source,
-  SshClient,
+  SshSource,
   Task,
 } from "../../shared/schemas.ts";
 import { pathsOf } from "../config/paths.ts";
@@ -24,7 +25,15 @@ import type { LoadedConfig } from "../config/load.ts";
 import { secret } from "../config/secrets.ts";
 import { resolveS3Target } from "../config/target.ts";
 import { mirrorRoot, taskRoot } from "./paths.ts";
-import { cleanPartials, latestSnapshot, prune, publish } from "./snapshots.ts";
+import {
+  SNAPSHOT_DIR,
+  cleanPartials,
+  latestSnapshot,
+  markShipped,
+  newestUnshipped,
+  prune,
+  publish,
+} from "./snapshots.ts";
 import {
   JobError,
   Throttle,
@@ -75,16 +84,10 @@ export const RCLONE_NET = [
 ];
 
 export interface Target {
-  freq: Freq;
-  schedule: Schedule;
+  every: string;
   at: string;
-  keep?: number;
-}
-
-/** Имя объекта в S3: метка частоты плюс расширение архива. */
-export function archivePattern(freq: Freq): RegExp {
-  const base = STAMP_PATTERNS[freq].source.replace(/^\^/, "").replace(/\$$/, "");
-  return new RegExp(`^${base}\\.(tar\\.gz|sql\\.gz|pgdump)$`);
+  cadence: Cadence;
+  retention: Retention;
 }
 
 export type Side = "local" | "s3";
@@ -139,14 +142,30 @@ export function rcloneEnv(connection: S3Connection): NodeJS.ProcessEnv {
   return env;
 }
 
-export function sourceConnection(client: S3Client, source: S3Source): S3Connection {
+export function sourceConnection(source: S3Source): S3Connection {
   return {
-    endpoint: client.endpoint,
-    region: client.region,
-    provider: client.provider,
+    endpoint: source.endpoint,
+    region: source.region,
+    provider: source.provider,
     access_key_env: source.access_key_env,
     secret_key_env: source.secret_key_env,
   };
+}
+
+export function sshSource(config: LoadedConfig, task: Task): SshSource {
+  const source = config.projects[task.project]?.sources[task.source];
+  if (!source || source.type !== "ssh") {
+    throw new JobError(`у задачи ${task.project}/${task.name} нет SSH-источника`);
+  }
+  return source;
+}
+
+export function s3Source(config: LoadedConfig, task: Task): S3Source {
+  const source = config.projects[task.project]?.sources[task.source];
+  if (!source || source.type !== "s3") {
+    throw new JobError(`у задачи ${task.project}/${task.name} нет S3-источника`);
+  }
+  return source;
 }
 
 export function sourceRemote(source: S3Source): string {
@@ -185,16 +204,28 @@ function rcloneSyncOptions(config: LoadedConfig): string[] {
 function prepare(config: LoadedConfig, task: Task, target: Target, slot: Date) {
   const { localRoot } = pathsOf(config.settings);
   const root = taskRoot(localRoot, task);
-  const freqDir = path.join(root, target.freq);
+  const freqDir = path.join(root, SNAPSHOT_DIR);
   fs.mkdirSync(freqDir, { recursive: true });
-  cleanPartials(freqDir);
-  const stamp = slotStamp(target.freq, slot);
+  for (const dir of [SNAPSHOT_DIR, ...FREQS]) cleanPartials(path.join(root, dir));
+  const stamp = stampOf(slot);
   return {
     root,
     stamp,
     final: path.join(freqDir, stamp),
     partial: path.join(freqDir, `.${stamp}.partial`),
   };
+}
+
+/** Локальный retention; неотгруженный в S3 снимок не удаляем. */
+function pruneLocal(
+  task: Task,
+  target: Target,
+  root: string,
+): void {
+  const protect = task.s3 ? newestUnshipped(root)?.path : undefined;
+  prune(root, target.retention, {
+    protect: protect ? (snapshot) => snapshot.path === protect : undefined,
+  });
 }
 
 async function localFiles(
@@ -204,7 +235,7 @@ async function localFiles(
   slot: Date,
   hooks: Hooks,
 ): Promise<string> {
-  const client = config.clients[task.client] as SshClient;
+  const client = sshSource(config, task);
   const { root, final, partial, stamp } = prepare(config, task, target, slot);
   const previous = latestSnapshot(root, final);
 
@@ -224,9 +255,10 @@ async function localFiles(
     kind: "files",
     source: task.path,
     base: previous?.stamp,
+    createdAt: slot.toISOString(),
   });
-  prune(root, target.freq, target.keep ?? 1);
-  return `${target.freq}/${stamp}`;
+  pruneLocal(task, target, root);
+  return `${SNAPSHOT_DIR}/${stamp}`;
 }
 
 function lastBytes(current: Buffer, chunk: Buffer, limit = 512): Buffer {
@@ -237,7 +269,7 @@ function lastBytes(current: Buffer, chunk: Buffer, limit = 512): Buffer {
 
 async function streamDump(
   config: LoadedConfig,
-  client: SshClient,
+  client: SshSource,
   tool: string,
   remote: string,
   input: Buffer,
@@ -301,7 +333,7 @@ async function localMysql(
   slot: Date,
   hooks: Hooks,
 ): Promise<string> {
-  const client = config.clients[task.client] as SshClient;
+  const client = sshSource(config, task);
   const mysql = task.mysql;
   if (!mysql) throw new JobError("не задан блок mysql");
   const { root, final, partial, stamp } = prepare(config, task, target, slot);
@@ -325,9 +357,13 @@ async function localMysql(
     throw new JobError("дамп неполный: нет маркера 'Dump completed' в конце");
   }
 
-  publish(partial, final, { kind: "mysql", database: mysql.database });
-  prune(root, target.freq, target.keep ?? 1);
-  return `${target.freq}/${stamp}`;
+  publish(partial, final, {
+    kind: "mysql",
+    database: mysql.database,
+    createdAt: slot.toISOString(),
+  });
+  pruneLocal(task, target, root);
+  return `${SNAPSHOT_DIR}/${stamp}`;
 }
 
 async function localPostgres(
@@ -337,7 +373,7 @@ async function localPostgres(
   slot: Date,
   hooks: Hooks,
 ): Promise<string> {
-  const client = config.clients[task.client] as SshClient;
+  const client = sshSource(config, task);
   const pg = task.postgres;
   if (!pg) throw new JobError("не задан блок postgres");
   const { root, final, partial, stamp } = prepare(config, task, target, slot);
@@ -359,9 +395,13 @@ async function localPostgres(
     throw new JobError("дамп неполный: нет заголовка pg_dump");
   }
 
-  publish(partial, final, { kind: "postgres", database: pg.database });
-  prune(root, target.freq, target.keep ?? 1);
-  return `${target.freq}/${stamp}`;
+  publish(partial, final, {
+    kind: "postgres",
+    database: pg.database,
+    createdAt: slot.toISOString(),
+  });
+  pruneLocal(task, target, root);
+  return `${SNAPSHOT_DIR}/${stamp}`;
 }
 
 async function localMirror(
@@ -371,15 +411,13 @@ async function localMirror(
   slot: Date,
   hooks: Hooks,
 ): Promise<string> {
-  const client = config.clients[task.client] as S3Client;
-  const source = task.source;
-  if (!source) throw new JobError("не задан блок source");
+  const source = s3Source(config, task);
   const dest = mirrorRoot(pathsOf(config.settings).localRoot, task);
   fs.mkdirSync(dest, { recursive: true });
   hooks.progress?.("sync");
   await runAsync(
     ["rclone", "sync", sourceRemote(source), dest, ...rcloneSyncOptions(config)],
-    { env: rcloneEnv(sourceConnection(client, source)) },
+    { env: rcloneEnv(sourceConnection(source)) },
   );
 
   const { root, final, partial, stamp } = prepare(config, task, target, slot);
@@ -399,9 +437,10 @@ async function localMirror(
     kind: "mirror",
     source: sourceRemote(source),
     base: "mirror",
+    createdAt: slot.toISOString(),
   });
-  prune(root, target.freq, target.keep ?? 1);
-  return `${target.freq}/${stamp}`;
+  pruneLocal(task, target, root);
+  return `${SNAPSHOT_DIR}/${stamp}`;
 }
 
 async function uploadFile(
@@ -417,16 +456,17 @@ async function uploadFile(
   );
 }
 
+const ARCHIVE_RE = /\.(tar\.gz|sql\.gz|pgdump)$/;
+
 async function pruneRemote(
   config: LoadedConfig,
   task: Task,
-  freq: Freq,
-  keep: number | undefined,
+  retention: Retention,
 ): Promise<void> {
-  if (!keep) return;
   const target = config.settings.s3_target;
   if (!target) return;
-  const folder = targetRemote(config, task.client, task.name, freq);
+  if (!Object.values(retention).some((value) => value > 0)) return;
+  const folder = targetRemote(config, task.project, task.name);
   const env = rcloneEnv(resolveS3Target(target));
   const listing = await runAsync(
     ["rclone", "lsjson", folder, "--files-only", ...RCLONE_NET],
@@ -440,37 +480,50 @@ async function pruneRemote(
   } catch {
     items = [];
   }
-  const pattern = archivePattern(freq);
-  const names = items
-    .map((item) => item.Name)
-    .filter((name) => pattern.test(name))
-    .sort();
-  for (const name of names.slice(0, Math.max(0, names.length - keep))) {
-    await runAsync(["rclone", "deletefile", `${folder}/${name}`, ...RCLONE_NET], {
-      env,
-    });
+  const entries = items
+    .filter((item) => ARCHIVE_RE.test(item.Name))
+    .map((item) => {
+      const createdAt = parseStamp(item.Name.replace(ARCHIVE_RE, ""));
+      return createdAt ? { name: item.Name, createdAt } : null;
+    })
+    .filter(
+      (entry): entry is { name: string; createdAt: Date } => entry !== null,
+    );
+  const keep = keepByRetention(entries, retention, new Date());
+  for (const entry of entries) {
+    if (keep.has(entry)) continue;
+    await runAsync(
+      ["rclone", "deletefile", `${folder}/${entry.name}`, ...RCLONE_NET],
+      { env },
+    );
   }
 }
 
 async function uploadArchive(
   config: LoadedConfig,
   task: Task,
-  target: Target,
-  slot: Date,
+  _target: Target,
+  _slot: Date,
   hooks: Hooks,
 ): Promise<string> {
   const { localRoot, tmpDir } = pathsOf(config.settings);
   const snapshot = latestSnapshot(taskRoot(localRoot, task));
   if (!snapshot) throw new JobError("нет локальных снимков для загрузки");
 
-  const stamp = slotStamp(target.freq, slot);
+  const stamp = stampOf(snapshot.createdAt);
+  if (snapshot.meta.shipped) {
+    hooks.progress?.("prune");
+    await pruneRemote(config, task, _target.retention);
+    return `${stamp}.tar.gz уже в S3 (снимок ${snapshot.stamp})`;
+  }
   fs.mkdirSync(tmpDir, { recursive: true });
+  const prefix = `${task.project}-${task.name}-`;
   for (const entry of fs.readdirSync(tmpDir)) {
-    if (entry.startsWith(`${task.name}-`) && entry.endsWith(".tar.gz")) {
+    if (entry.startsWith(prefix) && entry.endsWith(".tar.gz")) {
       fs.rmSync(path.join(tmpDir, entry), { force: true });
     }
   }
-  const archive = path.join(tmpDir, `${task.name}-${stamp}.tar.gz`);
+  const archive = path.join(tmpDir, `${prefix}${stamp}.tar.gz`);
   try {
     hooks.progress?.("tar");
     await runAsync(["tar", "-czf", archive, "-C", snapshot.path, "."]);
@@ -478,27 +531,22 @@ async function uploadArchive(
     await uploadFile(
       config,
       archive,
-      targetRemote(
-        config,
-        task.client,
-        task.name,
-        target.freq,
-        `${stamp}.tar.gz`,
-      ),
+      targetRemote(config, task.project, task.name, `${stamp}.tar.gz`),
     );
   } finally {
     fs.rmSync(archive, { force: true });
   }
+  markShipped(snapshot.path);
   hooks.progress?.("prune");
-  await pruneRemote(config, task, target.freq, target.keep);
-  return `${stamp}.tar.gz из снимка ${snapshot.freq}/${snapshot.stamp}`;
+  await pruneRemote(config, task, _target.retention);
+  return `${stamp}.tar.gz из снимка ${snapshot.stamp}`;
 }
 
 async function uploadDump(
   config: LoadedConfig,
   task: Task,
   target: Target,
-  slot: Date,
+  _slot: Date,
   hooks: Hooks,
   file: string,
   ext: string,
@@ -506,16 +554,22 @@ async function uploadDump(
   const { localRoot } = pathsOf(config.settings);
   const snapshot = latestSnapshot(taskRoot(localRoot, task));
   if (!snapshot) throw new JobError("нет локальных снимков для загрузки");
-  const stamp = slotStamp(target.freq, slot);
+  const stamp = stampOf(snapshot.createdAt);
+  if (snapshot.meta.shipped) {
+    hooks.progress?.("prune");
+    await pruneRemote(config, task, target.retention);
+    return `${stamp}${ext} уже в S3 (снимок ${snapshot.stamp})`;
+  }
   hooks.progress?.("upload");
   await uploadFile(
     config,
     path.join(snapshot.path, file),
-    targetRemote(config, task.client, task.name, target.freq, `${stamp}${ext}`),
+    targetRemote(config, task.project, task.name, `${stamp}${ext}`),
   );
+  markShipped(snapshot.path);
   hooks.progress?.("prune");
-  await pruneRemote(config, task, target.freq, target.keep);
-  return `${stamp}${ext} из снимка ${snapshot.freq}/${snapshot.stamp}`;
+  await pruneRemote(config, task, target.retention);
+  return `${stamp}${ext} из снимка ${snapshot.stamp}`;
 }
 
 function uploadMysql(

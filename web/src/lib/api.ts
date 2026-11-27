@@ -1,15 +1,16 @@
-import type { Client, Issue, Task } from "@shared/schemas";
-import type { Freq } from "@shared/schedule";
+import type { Issue, Project, Source, Task } from "@shared/schemas";
+import type { Retention } from "@shared/schedule";
 
 export interface JobRow {
   key: string;
   task: string;
-  client: string;
+  project: string;
+  source: string;
   type: Task["type"];
   side: "local" | "s3";
-  freq: Freq;
+  every: string;
   at: string;
-  keep?: number;
+  retention: Retention;
   status: "done" | "due" | "waiting" | "given_up" | "running";
   lastSuccess: string | null;
   lastSuccessAt: string | null;
@@ -35,9 +36,9 @@ export interface StatusResponse {
   recentRuns: RunRecord[];
   history: Array<{ day: string; ok: number; error: number }>;
   lastBackup: string | null;
-  revisions: { settings: string; clients: string; tasks: string } | null;
+  revisions: { settings: string; projects: string } | null;
   tasks: Task[];
-  clients: string[];
+  projects: string[];
   configError: { message: string; issues: Issue[] } | null;
   daemon: {
     startedAt: string;
@@ -48,13 +49,13 @@ export interface StatusResponse {
 }
 
 export interface SnapshotInfo {
-  freq: Freq;
   stamp: string;
   createdAt: string;
   kind: string;
   source: string | null;
   database: string | null;
   base: string | null;
+  shipped: string | null;
 }
 
 export interface SecretItem {
@@ -104,7 +105,7 @@ export interface SafeSettings {
   retry_minutes: number;
   max_attempts: number;
   stale_grace_hours: number;
-  keep_defaults: Record<Freq, number>;
+  retention_defaults: Retention;
   s3_target: {
     endpoint: string | null;
     bucket: string | null;
@@ -115,14 +116,14 @@ export interface SafeSettings {
   telegram: { token_env: string; chat_id: string } | null;
   web: { enabled: boolean; host: string; port: number };
   paths: { localRoot: string; tmpDir: string; stateDir: string } | null;
-  counts: { tasks: number; clients: number };
+  counts: { tasks: number; projects: number };
 }
 
 export interface SaveResult {
   ok: boolean;
   conflict?: boolean;
   issues?: Issue[];
-  revisions?: { settings: string; clients: string; tasks: string };
+  revisions?: { settings: string; projects: string };
 }
 
 export class ApiError extends Error {
@@ -170,23 +171,16 @@ async function request<T>(
 
 export const api = {
   status: () => request<StatusResponse>("GET", "/api/status"),
-  tasks: () =>
+  projects: () =>
     request<{
-      tasks: Task[];
-      clients: string[];
-      revisions: { tasks: string; clients: string };
-    }>("GET", "/api/tasks"),
-  clients: () =>
-    request<{
-      clients: Record<string, Client>;
-      tasks: Array<Pick<Task, "name" | "type" | "client" | "enabled">>;
-      revisions: { clients: string };
-    }>("GET", "/api/clients"),
+      projects: Project[];
+      revisions: { projects: string };
+    }>("GET", "/api/projects"),
   settings: () => request<SafeSettings>("GET", "/api/settings"),
-  task: (name: string) =>
+  task: (project: string, name: string) =>
     request<{ task: Task; snapshots: SnapshotInfo[] }>(
       "GET",
-      `/api/tasks/${encodeURIComponent(name)}`,
+      `/api/projects/${encodeURIComponent(project)}/tasks/${encodeURIComponent(name)}`,
     ),
   logs: (params: { lines?: number; task?: string; level?: string }) => {
     const query = new URLSearchParams();
@@ -201,39 +195,27 @@ export const api = {
   docs: () => request<{ docs: Array<{ name: string; title: string }> }>("GET", "/api/docs"),
   doc: (name: string) => request<string>("GET", `/api/docs/${encodeURIComponent(name)}`),
   run: (filters: {
+    project?: string;
     task?: string;
     side?: "local" | "s3";
-    freq?: Freq;
     keys?: string[];
   }) => request<{ queued: string[] }>("POST", "/api/run", filters),
   reload: () =>
     request<{
       ok: boolean;
       error: { message: string; issues: Issue[] } | null;
-      revisions: { settings: string; clients: string; tasks: string } | null;
+      revisions: { settings: string; projects: string } | null;
     }>("POST", "/api/reload"),
-  validate: (file: "clients" | "tasks", data: unknown) =>
+  validate: (file: "projects", data: unknown) =>
     request<{ issues: Issue[] }>("POST", "/api/validate", { file, data }),
-  saveTasks: (
-    tasks: Task[],
+  saveProjects: (
+    projects: Record<string, { sources: Record<string, Source>; tasks: Task[] }>,
     revision: string,
     secrets?: Record<string, string>,
     secretsRevision?: string,
   ) =>
-    request<SaveResult>("PUT", "/api/tasks", {
-      tasks,
-      revision,
-      secrets,
-      secretsRevision,
-    }),
-  saveClients: (
-    clients: Record<string, Client>,
-    revision: string,
-    secrets?: Record<string, string>,
-    secretsRevision?: string,
-  ) =>
-    request<SaveResult>("PUT", "/api/clients", {
-      clients,
+    request<SaveResult>("PUT", "/api/projects", {
+      projects,
       revision,
       secrets,
       secretsRevision,
@@ -258,9 +240,9 @@ export const api = {
       "POST",
       "/api/secrets/cleanup",
     ),
-  checkClient: (name: string) =>
+  checkSource: (project: string, source: string) =>
     request<{ items: Array<{ label: string; ok: boolean; detail: string }> }>(
       "POST",
-      `/api/clients/${encodeURIComponent(name)}/check`,
+      `/api/projects/${encodeURIComponent(project)}/sources/${encodeURIComponent(source)}/check`,
     ),
 };

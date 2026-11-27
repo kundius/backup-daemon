@@ -1,7 +1,10 @@
 import type { LoadedConfig } from "../config/load.ts";
+import type { Task } from "../../shared/schemas.ts";
 import { requiredEnv } from "../config/load.ts";
+import { pathsOf } from "../config/paths.ts";
 import { hasSecret } from "../config/secrets.ts";
 import { resolveS3Target } from "../config/target.ts";
+import { freeSpace, localRootProblem } from "./paths.ts";
 import {
   MYSQL_CHECK,
   PG_CHECK,
@@ -31,10 +34,19 @@ const TOOLS_BY_TYPE: Record<string, string[]> = {
 
 const TOOL_ORDER = ["rsync", "mysqldump", "mysql", "pg_dump", "psql"];
 
-function clientTools(config: LoadedConfig, clientName: string): string[] {
+function sourceTasks(
+  config: LoadedConfig,
+  projectName: string,
+  sourceName: string,
+): Task[] {
+  return config.tasks.filter(
+    (task) => task.project === projectName && task.source === sourceName,
+  );
+}
+
+function sourceTools(tasks: Task[]): string[] {
   const needed = new Set<string>();
-  for (const task of config.tasks) {
-    if (task.client !== clientName) continue;
+  for (const task of tasks) {
     for (const tool of TOOLS_BY_TYPE[task.type] ?? []) needed.add(tool);
   }
   if (needed.size === 0) needed.add("rsync");
@@ -49,74 +61,69 @@ export function checkEnv(config: LoadedConfig): CheckItem[] {
   }));
 }
 
-export async function checkClient(
+export async function checkSource(
   config: LoadedConfig,
-  clientName: string,
+  projectName: string,
+  sourceName: string,
 ): Promise<CheckItem[]> {
-  const client = config.clients[clientName];
-  if (!client) {
+  const label = `${projectName}/${sourceName}`;
+  const source = config.projects[projectName]?.sources[sourceName];
+  if (!source) {
     return [
-      { label: clientName, ok: false, detail: "клиент не найден в clients.yaml" },
+      { label, ok: false, detail: "источник не найден в projects.yaml" },
     ];
   }
   const items: CheckItem[] = [];
+  const tasks = sourceTasks(config, projectName, sourceName);
 
-  if (client.type === "s3") {
-    const sources = config.tasks.flatMap((task) =>
-      task.client === clientName && task.source ? [{ name: task.name, source: task.source }] : [],
-    );
-    if (sources.length === 0) {
-      return [{ label: clientName, ok: true, detail: "задач с этим клиентом нет" }];
-    }
-    for (const { name, source } of sources) {
-      try {
-        await runAsync(
-          ["rclone", "lsf", sourceRemote(source), "--max-depth", "1", ...RCLONE_NET],
-          { env: rcloneEnv(sourceConnection(client, source)) },
-        );
-        items.push({
-          label: `${name}: S3`,
-          ok: true,
-          detail: `доступ к bucket ${source.bucket} есть`,
-        });
-      } catch (error) {
-        items.push({
-          label: `${name}: S3`,
-          ok: false,
-          detail: (error as Error).message,
-        });
-      }
+  if (source.type === "s3") {
+    try {
+      await runAsync(
+        ["rclone", "lsf", sourceRemote(source), "--max-depth", "1", ...RCLONE_NET],
+        { env: rcloneEnv(sourceConnection(source)) },
+      );
+      items.push({
+        label: `${label}: S3`,
+        ok: true,
+        detail: `доступ к bucket ${source.bucket} есть`,
+      });
+    } catch (error) {
+      items.push({
+        label: `${label}: S3`,
+        ok: false,
+        detail: (error as Error).message,
+      });
     }
     return items;
   }
 
   try {
-    await runAsync(sshArgv(client, "true"));
+    await runAsync(sshArgv(source, "true"));
     items.push({
-      label: `${clientName}: SSH`,
+      label: `${label}: SSH`,
       ok: true,
-      detail: `подключение к ${client.user}@${client.host} работает`,
+      detail: `подключение к ${source.user}@${source.host} работает`,
     });
   } catch (error) {
     items.push({
-      label: `${clientName}: SSH`,
+      label: `${label}: SSH`,
       ok: false,
       detail: (error as Error).message,
     });
     return items;
   }
 
-  const tools = clientTools(config, clientName);
+  const tools = sourceTools(tasks);
   try {
     const script = `for t in ${tools.join(" ")}; do command -v $t >/dev/null 2>&1 || echo missing:$t; done`;
-    const result = await runAsync(sshArgv(client, script));
+    const result = await runAsync(sshArgv(source, script));
     const missing = result.stdout
       .toString("utf8")
       .split("\n")
       .filter((line) => line.startsWith("missing:"))
       .map((line) => line.slice("missing:".length));
     items.push({
-      label: `${clientName}: инструменты`,
+      label: `${label}: инструменты`,
       ok: missing.length === 0,
       detail: missing.length
         ? `нет на сервере: ${missing.join(", ")}`
@@ -124,19 +131,17 @@ export async function checkClient(
     });
   } catch (error) {
     items.push({
-      label: `${clientName}: инструменты`,
+      label: `${label}: инструменты`,
       ok: false,
       detail: (error as Error).message,
     });
   }
 
-  for (const task of config.tasks) {
-    if (task.client !== clientName || task.type !== "mysql" || !task.mysql) {
-      continue;
-    }
+  for (const task of tasks) {
+    if (task.type !== "mysql" || !task.mysql) continue;
     try {
       const remote = shellQuote([...MYSQL_CHECK, task.mysql.database]);
-      const result = await runAsync(sshArgv(client, remote), {
+      const result = await runAsync(sshArgv(source, remote), {
         input: mysqlDefaultsFile(task.mysql),
       });
       const ok = result.stdout.toString("utf8").trim() === "1";
@@ -156,13 +161,11 @@ export async function checkClient(
     }
   }
 
-  for (const task of config.tasks) {
-    if (task.client !== clientName || task.type !== "postgres" || !task.postgres) {
-      continue;
-    }
+  for (const task of tasks) {
+    if (task.type !== "postgres" || !task.postgres) continue;
     try {
       const remote = postgresRemote([...PG_CHECK, ...postgresConnection(task.postgres)]);
-      const result = await runAsync(sshArgv(client, remote), {
+      const result = await runAsync(sshArgv(source, remote), {
         input: postgresStdin(task.postgres),
       });
       const ok = result.stdout.toString("utf8").trim() === "1";
@@ -208,10 +211,40 @@ export async function checkTarget(config: LoadedConfig): Promise<CheckItem[]> {
   }
 }
 
+function formatBytes(bytes: number): string {
+  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
+}
+
+export function checkLocalRoot(config: LoadedConfig): CheckItem[] {
+  const root = pathsOf(config.settings).localRoot;
+  const problem = localRootProblem(root);
+  if (problem) return [{ label: "local_target", ok: false, detail: problem }];
+  const { free, total } = freeSpace(root);
+  const low = total > 0 && free / total < 0.1;
+  const detail = `свободно ${formatBytes(free)} из ${formatBytes(total)}`;
+  return [
+    {
+      label: "local_target",
+      ok: !low,
+      detail: low ? `${detail} — меньше 10%` : detail,
+    },
+  ];
+}
+
 export async function checkAll(config: LoadedConfig): Promise<CheckItem[]> {
-  const items: CheckItem[] = [...checkEnv(config)];
-  const clients = new Set(config.tasks.map((task) => task.client));
-  for (const name of clients) items.push(...(await checkClient(config, name)));
+  const items: CheckItem[] = [...checkEnv(config), ...checkLocalRoot(config)];
+  for (const [projectName, project] of Object.entries(config.projects)) {
+    for (const sourceName of Object.keys(project.sources)) {
+      items.push(...(await checkSource(config, projectName, sourceName)));
+    }
+  }
   items.push(...(await checkTarget(config)));
   return items;
 }

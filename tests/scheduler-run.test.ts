@@ -17,16 +17,27 @@ vi.mock("../src/engine/notify.ts", () => ({
   notify: vi.fn(async () => undefined),
 }));
 
-const TASKS = `
-tasks:
-  - name: site1-files
-    type: files
-    client: site1
-    path: /home/u1/site1
-    local:
-      daily: {at: "03:30"}
-    s3:
-      weekly: {keep: 2}
+const PROJECTS = `
+projects:
+  site1:
+    sources:
+      vps:
+        type: ssh
+        host: site1.example.com
+        user: u1
+        ssh_key: ~/.ssh/key
+    tasks:
+      - name: files
+        type: files
+        source: vps
+        path: /home/u1/site1
+        local:
+          every: 1d
+          at: "03:30"
+        s3:
+          every: 1w
+          at: "sun 03:30"
+          retention: {last: 0, hours: 0, days: 0, weeks: 2, months: 0, quarters: 0}
 `;
 
 const executeMock = vi.mocked(execute);
@@ -42,7 +53,7 @@ beforeEach(() => {
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   executeMock.mockReset();
   notifyMock.mockClear();
-  fixture = makeFixture({ tasks: TASKS });
+  fixture = makeFixture({ projects: PROJECTS });
   config = loadContext(fixture.configDir);
   state = new State(`${fixture.stateDir}/state.json`);
 });
@@ -59,8 +70,8 @@ function make(): Scheduler {
   return scheduler;
 }
 
-const LOCAL = "site1-files/local/daily";
-const S3 = "site1-files/s3/weekly";
+const LOCAL = "site1/files/local";
+const S3 = "site1/files/s3";
 
 describe("Scheduler: статусы", () => {
   it("строки для каждой стороны и частоты, новые задачи — due", () => {
@@ -91,7 +102,7 @@ describe("Scheduler: статусы", () => {
   it("после max_attempts задача — given_up", () => {
     const s = make();
     const job = s.jobs.find((item) => item.key === LOCAL)!;
-    const slot = lastSlot(job.target.schedule, new Date());
+    const slot = lastSlot(job.target.cadence, new Date());
     state.update(LOCAL, {
       pending_slot: slot.toISOString(),
       attempts: 3,

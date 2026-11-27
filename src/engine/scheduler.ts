@@ -1,12 +1,12 @@
 import {
-  DEFAULT_AT,
-  FREQS,
-  PERIOD_DAYS,
+  cadenceMs,
+  formatAt,
   lastSlot,
-  parseAt,
-  type Freq,
+  parseCadence,
+  type Cadence,
+  type Retention,
 } from "../../shared/schedule.ts";
-import type { Task } from "../../shared/schemas.ts";
+import { taskId, type Task } from "../../shared/schemas.ts";
 import type { LoadedConfig } from "../config/load.ts";
 import { log } from "../log.ts";
 import { execute, type Side, type Target } from "./jobs.ts";
@@ -35,12 +35,13 @@ export interface RunningInfo {
 export interface StatusRow {
   key: string;
   task: string;
-  client: string;
+  project: string;
+  source: string;
   type: Task["type"];
   side: Side;
-  freq: Freq;
+  every: string;
   at: string;
-  keep?: number;
+  retention: Retention;
   status: JobStatus;
   lastSuccess: string | null;
   lastSuccessAt: string | null;
@@ -56,22 +57,20 @@ export function buildJobs(config: LoadedConfig): Job[] {
   for (const task of config.tasks) {
     if (!task.enabled) continue;
     for (const side of ["local", "s3"] as const) {
-      for (const freq of FREQS) {
-        const opts = task[side][freq];
-        if (!opts) continue;
-        const at = opts.at ?? DEFAULT_AT[freq];
-        jobs.push({
-          task,
-          side,
-          target: {
-            freq,
-            at,
-            schedule: parseAt(freq, at),
-            keep: opts.keep ?? config.settings.keep_defaults[freq],
-          },
-          key: `${task.name}/${side}/${freq}`,
-        });
-      }
+      const opts = task[side];
+      if (!opts) continue;
+      const cadence: Cadence = parseCadence(opts.every, opts.at);
+      jobs.push({
+        task,
+        side,
+        target: {
+          every: opts.every,
+          at: formatAt(cadence),
+          cadence,
+          retention: opts.retention,
+        },
+        key: `${taskId(task)}/${side}`,
+      });
     }
   }
   return jobs;
@@ -103,7 +102,7 @@ export class Scheduler {
   }
 
   private statusOf(job: Job, now: Date): { slot: Date; status: JobStatus } {
-    const slot = lastSlot(job.target.schedule, now);
+    const slot = lastSlot(job.target.cadence, now);
     const record = this.state.get(job.key);
     const lastOk = parseDate(record.last_success);
     if (lastOk && lastOk >= slot) return { slot, status: "done" };
@@ -119,11 +118,13 @@ export class Scheduler {
 
   private blocked(job: Job, now: Date): boolean {
     for (const [key] of this.running) {
-      if (key.startsWith(`${job.task.name}/`)) return true;
+      if (key.startsWith(`${taskId(job.task)}/`)) return true;
     }
     if (job.side === "s3") {
       for (const other of this.jobs) {
-        if (other.task.name !== job.task.name || other.side !== "local") continue;
+        if (taskId(other.task) !== taskId(job.task) || other.side !== "local") {
+          continue;
+        }
         const { status } = this.statusOf(other, now);
         if (status === "due" || status === "waiting") return true;
       }
@@ -137,7 +138,7 @@ export class Scheduler {
       if (this.forced.has(job.key)) {
         items.push({
           job,
-          slot: lastSlot(job.target.schedule, now),
+          slot: lastSlot(job.target.cadence, now),
           forced: true,
         });
         continue;
@@ -307,12 +308,13 @@ export class Scheduler {
       return {
         key: job.key,
         task: job.task.name,
-        client: job.task.client,
+        project: job.task.project,
+        source: job.task.source,
         type: job.task.type,
         side: job.side,
-        freq: job.target.freq,
+        every: job.target.every,
         at: job.target.at,
-        keep: job.target.keep,
+        retention: job.target.retention,
         status: running ? "running" : status,
         lastSuccess: record.last_success ?? null,
         lastSuccessAt: record.last_success_at ?? null,
@@ -370,7 +372,7 @@ export class Scheduler {
     for (const job of this.jobs) {
       const record: JobState = this.state.get(job.key);
       const since = parseDate(record.last_success_at) ?? this.startedAt;
-      const period = PERIOD_DAYS[job.target.freq] * 86400 * 1000;
+      const period = cadenceMs(job.target.cadence);
       if (now.getTime() - since.getTime() <= period + grace) continue;
       const lastAlert = parseDate(record.last_alert);
       if (lastAlert && now.getTime() - lastAlert.getTime() < RENOTIFY_MS) continue;

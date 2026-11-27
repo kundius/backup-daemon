@@ -3,11 +3,10 @@ import path from "node:path";
 import YAML from "yaml";
 
 import {
-  validateClientsDoc,
+  validateProjectsDoc,
   validateSettingsDoc,
-  validateTasksDoc,
-  type Client,
   type Issue,
+  type Project,
   type Task,
 } from "../../shared/schemas.ts";
 import {
@@ -29,7 +28,34 @@ export interface SaveResult {
 
 const HISTORY_LIMIT = 50;
 
-function atomicWrite(file: string, content: string): void {
+/** Убирает вычисляемое поле `project` из задач перед валидацией и записью. */
+function stripProjectsDoc(doc: unknown): unknown {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return doc;
+  const projects = (doc as { projects?: unknown }).projects;
+  if (!projects || typeof projects !== "object" || Array.isArray(projects)) {
+    return doc;
+  }
+  const result: Record<string, unknown> = {};
+  for (const [name, project] of Object.entries(projects as Record<string, unknown>)) {
+    if (!project || typeof project !== "object" || Array.isArray(project)) {
+      result[name] = project;
+      continue;
+    }
+    const source = project as { sources?: unknown; tasks?: unknown };
+    const tasks = Array.isArray(source.tasks)
+      ? source.tasks.map((task) => {
+          if (!task || typeof task !== "object") return task;
+          const rest = { ...(task as Record<string, unknown>) };
+          delete rest.project;
+          return rest;
+        })
+      : source.tasks;
+    result[name] = { ...source, tasks };
+  }
+  return { ...doc, projects: result };
+}
+
+export function atomicWrite(file: string, content: string): void {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.tmp`);
   const fd = fs.openSync(tmp, "w");
   try {
@@ -78,14 +104,13 @@ export class ConfigStore {
           : new ConfigError((error as Error).message);
       return true;
     }
-    const changed = (["settings", "clients", "tasks"] as ConfigFile[]).some(
+    const changed = (["settings", "projects"] as ConfigFile[]).some(
       (file) => this.seen[file] !== docs[file].revision,
     );
     if (!changed) return false;
     this.seen = {
       settings: docs.settings.revision,
-      clients: docs.clients.revision,
-      tasks: docs.tasks.revision,
+      projects: docs.projects.revision,
     };
     try {
       const config = buildContext(docs);
@@ -120,7 +145,7 @@ export class ConfigStore {
     return this.current;
   }
 
-  save(file: "clients" | "tasks", doc: unknown, revision: string): SaveResult {
+  save(file: "projects", doc: unknown, revision: string): SaveResult {
     this.ensureFresh();
     const base = this.current;
     if (!base) {
@@ -140,13 +165,9 @@ export class ConfigStore {
         raw: base.raw.settings,
         revision: base.revisions.settings,
       },
-      clients: {
-        raw: file === "clients" ? doc : base.raw.clients,
-        revision: base.revisions.clients,
-      },
-      tasks: {
-        raw: file === "tasks" ? doc : base.raw.tasks,
-        revision: base.revisions.tasks,
+      projects: {
+        raw: file === "projects" ? stripProjectsDoc(doc) : base.raw.projects,
+        revision: base.revisions.projects,
       },
     };
 
@@ -155,7 +176,7 @@ export class ConfigStore {
 
     let serialized: string;
     try {
-      serialized = YAML.stringify(doc, { lineWidth: 0 });
+      serialized = YAML.stringify(stripProjectsDoc(doc), { lineWidth: 0 });
     } catch (error) {
       return {
         ok: false,
@@ -176,7 +197,7 @@ export class ConfigStore {
     return { ok: true, revisions: config.revisions };
   }
 
-  validateOnly(file: "clients" | "tasks", doc: unknown): Issue[] {
+  validateOnly(file: "projects", doc: unknown): Issue[] {
     const base = this.current;
     if (!base) {
       return [
@@ -185,13 +206,9 @@ export class ConfigStore {
     }
     const candidateDocs: Docs = {
       settings: { raw: base.raw.settings, revision: base.revisions.settings },
-      clients: {
-        raw: file === "clients" ? doc : base.raw.clients,
-        revision: base.revisions.clients,
-      },
-      tasks: {
-        raw: file === "tasks" ? doc : base.raw.tasks,
-        revision: base.revisions.tasks,
+      projects: {
+        raw: file === "projects" ? stripProjectsDoc(doc) : base.raw.projects,
+        revision: base.revisions.projects,
       },
     };
     return this.validateDocs(candidateDocs);
@@ -201,11 +218,8 @@ export class ConfigStore {
     const settings = validateSettingsDoc(docs.settings.raw);
     if (!settings.value) return settings.issues;
 
-    const clients = validateClientsDoc(docs.clients.raw);
-    if (!clients.value) return clients.issues;
-
-    const tasks = validateTasksDoc(docs.tasks.raw, settings.value, clients.value);
-    return tasks.issues;
+    const projects = validateProjectsDoc(docs.projects.raw, settings.value);
+    return projects.issues;
   }
 
   private backup(file: string): void {
@@ -226,4 +240,4 @@ export class ConfigStore {
   }
 }
 
-export type { Client, Task };
+export type { Project, Task };

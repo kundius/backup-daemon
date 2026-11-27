@@ -87,29 +87,35 @@ describe("nextRun", () => {
   const now = new Date(2026, 10, 19, 12, 0);
 
   it("ежедневный запуск — на следующий день в указанное время", () => {
-    const next = nextRun("daily", "03:30", now);
+    const next = nextRun("1d", "03:30", now);
     expect(next.getDate()).toBe(20);
     expect(next.getHours()).toBe(3);
     expect(next.getMinutes()).toBe(30);
   });
 
   it("еженедельный — в пределах следующих семи дней", () => {
-    const next = nextRun("weekly", "", now);
+    const next = nextRun("1w", "sun 04:00", now);
     const days = (next.getTime() - now.getTime()) / 86400_000;
     expect(days).toBeGreaterThan(0);
     expect(days).toBeLessThanOrEqual(7);
   });
 
   it("ежемесячный — в следующем месяце", () => {
-    const next = nextRun("monthly", "", now);
+    const next = nextRun("1mo", "1 05:00", now);
     expect(next.getMonth()).toBe(11);
   });
 
   it("ежеквартальный — в следующем квартале", () => {
-    const next = nextRun("quarterly", "", now);
+    const next = nextRun("1q", "1 05:00", now);
     expect(next.getMonth()).toBe(0);
     expect(next.getFullYear()).toBe(2027);
     expect(next.getDate()).toBe(1);
+  });
+
+  it("часовой интервал — ближайший слот", () => {
+    const next = nextRun("6h", "00:00", now);
+    expect(next.getHours()).toBe(18);
+    expect(next.getDate()).toBe(19);
   });
 });
 

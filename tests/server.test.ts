@@ -53,9 +53,9 @@ afterEach(() => {
 describe("startWebServer", () => {
   it("отдаёт API", async () => {
     await start();
-    const res = await fetch(`${base}/api/frequencies`);
+    const res = await fetch(`${base}/api/cadences`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toHaveProperty("frequencies");
+    expect(await res.json()).toHaveProperty("intervals");
   });
 
   it("неизвестный путь под /api — 404 в JSON", async () => {
@@ -114,6 +114,6 @@ describe("startWebServer", () => {
     await start();
     server?.close();
     server = null;
-    await expect(fetch(`${base}/api/frequencies`)).rejects.toThrow();
+    await expect(fetch(`${base}/api/cadences`)).rejects.toThrow();
   });
 });

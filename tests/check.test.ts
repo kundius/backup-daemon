@@ -37,23 +37,25 @@ vi.mock("node:child_process", async () => {
   };
 });
 
-import { checkClient } from "../src/engine/check.ts";
+import { checkSource } from "../src/engine/check.ts";
 
 const PROBE =
   "for t in rsync mysqldump mysql pg_dump psql; do command -v $t >/dev/null 2>&1 || echo missing:$t; done";
 
 const TASKS = [
-  { name: "site-files", type: "files", client: "site", path: "/var/www/" },
+  { project: "site1", source: "vps", name: "files", type: "files", path: "/var/www/" },
   {
+    project: "site1",
+    source: "vps",
     name: "shop-db",
     type: "mysql",
-    client: "site",
     mysql: { host: "localhost", user: "root", database: "shop", password_env: "SHOP_PWD" },
   },
   {
+    project: "site1",
+    source: "vps",
     name: "blog-db",
     type: "postgres",
-    client: "site",
     postgres: { host: "localhost", user: "blog", database: "blog", password_env: "BLOG_PWD" },
   },
 ] as unknown as Task[];
@@ -67,21 +69,27 @@ function config(tasks: Task[] = TASKS): LoadedConfig {
       retry_minutes: 60,
       max_attempts: 3,
       stale_grace_hours: 12,
-      keep_defaults: { daily: 7, weekly: 4, monthly: 12, quarterly: 8 },
+      retention_defaults: { last: 0, hours: 0, days: 7, weeks: 4, months: 12, quarters: 8 },
       web: { enabled: true, host: "127.0.0.1", port: 8787 },
     },
-    clients: {
-      site: {
-        type: "ssh",
-        host: "example.com",
-        port: 22,
-        user: "backup",
-        ssh_key: "~/.ssh/id_backup",
+    projects: {
+      site1: {
+        name: "site1",
+        sources: {
+          vps: {
+            type: "ssh",
+            host: "example.com",
+            port: 22,
+            user: "backup",
+            ssh_key: "~/.ssh/id_backup",
+          },
+        },
+        tasks,
       },
     },
     tasks,
-    revisions: { settings: "a", clients: "b", tasks: "c" },
-    raw: { settings: {}, clients: {}, tasks: {} },
+    revisions: { settings: "a", projects: "b" },
+    raw: { settings: {}, projects: {} },
   };
 }
 
@@ -92,7 +100,7 @@ describe("проверка инструментов на сервере", () => 
   });
 
   it("отправляет скрипт как есть, без лишних кавычек", async () => {
-    await checkClient(config(), "site");
+    await checkSource(config(), "site1", "vps");
 
     const remote = state.calls[1].at(-1);
     expect(remote).toBe(PROBE);
@@ -102,11 +110,11 @@ describe("проверка инструментов на сервере", () => 
   it("перечисляет отсутствующие инструменты", async () => {
     state.stdout[1] = "missing:mysql\n";
 
-    const items = await checkClient(config(), "site");
-    const tools = items.find((item) => item.label === "site: инструменты");
+    const items = await checkSource(config(), "site1", "vps");
+    const tools = items.find((item) => item.label === "site1/vps: инструменты");
 
     expect(tools).toEqual({
-      label: "site: инструменты",
+      label: "site1/vps: инструменты",
       ok: false,
       detail: "нет на сервере: mysql",
     });
@@ -114,7 +122,7 @@ describe("проверка инструментов на сервере", () => 
 
   it("на сервере только с Postgres проверяет только pg_dump и psql", async () => {
     const pgOnly = TASKS.filter((task) => task.type === "postgres");
-    await checkClient(config(pgOnly), "site");
+    await checkSource(config(pgOnly), "site1", "vps");
 
     expect(state.calls[1].at(-1)).toBe(
       "for t in pg_dump psql; do command -v $t >/dev/null 2>&1 || echo missing:$t; done",
@@ -123,7 +131,7 @@ describe("проверка инструментов на сервере", () => 
 
   it("проверяет подключение к Postgres, пароль не попадает в аргументы", async () => {
     state.stdout[3] = "1\n";
-    const items = await checkClient(config(), "site");
+    const items = await checkSource(config(), "site1", "vps");
 
     expect(items.find((entry) => entry.label === "blog-db: PostgreSQL")).toEqual({
       label: "blog-db: PostgreSQL",

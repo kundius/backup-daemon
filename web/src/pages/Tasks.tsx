@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -29,35 +29,59 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { FREQS } from "@shared/schedule";
-import type { Task } from "@shared/schemas";
-import { FREQ_LABEL, SIDE_LABEL, TYPE_LABEL } from "@/lib/format";
-import { useSaveTasks, useTasks } from "@/lib/queries";
+import type { Project, Source, Task } from "@shared/schemas";
+import { SIDE_LABEL, TYPE_LABEL, defaultAt, everyLabel, formatRetention } from "@/lib/format";
+import { useProjects, useSaveProjects } from "@/lib/queries";
 import { ApiError, type SaveResult } from "@/lib/api";
 import {
   TYPE_OPTIONS,
-  clientOptions,
   filterTasks,
   hasActiveFilters,
+  projectOptions,
   type TaskFilters,
 } from "@/lib/task-filters";
 
 function scheduleText(task: Task): string[] {
   const lines: string[] = [];
   for (const side of ["local", "s3"] as const) {
-    for (const freq of FREQS) {
-      const value = task[side][freq];
-      if (value) {
-        lines.push(`${SIDE_LABEL[side]}: ${FREQ_LABEL[freq]}${value.at ? ` · ${value.at}` : ""}`);
-      }
-    }
+    const value = task[side];
+    if (!value) continue;
+    lines.push(
+      `${SIDE_LABEL[side]}: ${everyLabel(value.every)} · ${value.at ?? defaultAt(value.every)} · ${formatRetention(value.retention)}`,
+    );
   }
   return lines;
 }
 
+function withoutProject(task: Task): Record<string, unknown> {
+  return {
+    name: task.name,
+    type: task.type,
+    source: task.source,
+    enabled: task.enabled,
+    ...(task.path !== undefined ? { path: task.path } : {}),
+    exclude: task.exclude,
+    ...(task.mysql ? { mysql: task.mysql } : {}),
+    ...(task.postgres ? { postgres: task.postgres } : {}),
+    local: task.local,
+    s3: task.s3,
+  };
+}
+
+function toDoc(projects: Project[]) {
+  const doc: Record<string, { sources: Record<string, Source>; tasks: unknown[] }> = {};
+  for (const project of projects) {
+    doc[project.name] = {
+      sources: project.sources,
+      tasks: project.tasks.map(withoutProject),
+    };
+  }
+  return doc;
+}
+
 export function TasksPage() {
-  const { data, isLoading } = useTasks();
-  const save = useSaveTasks();
+  const { data, isLoading } = useProjects();
+  const save = useSaveProjects();
   const [deleting, setDeleting] = useState<Task | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -65,17 +89,29 @@ export function TasksPage() {
     () => ({
       query: searchParams.get("q") ?? "",
       types: searchParams.getAll("type"),
-      client: searchParams.get("client") ?? "",
+      project: searchParams.get("project") ?? "",
     }),
     [searchParams],
   );
 
-  const tasks = useMemo(() => data?.tasks ?? [], [data]);
+  const projects = useMemo(() => data?.projects ?? [], [data]);
+  const tasks = useMemo(
+    () => projects.flatMap((project) => project.tasks),
+    [projects],
+  );
   const filtered = useMemo(() => filterTasks(tasks, filters), [tasks, filters]);
-  const clients = useMemo(() => clientOptions(tasks), [tasks]);
+  const projectChoices = useMemo(() => projectOptions(tasks), [tasks]);
   const filtersActive = hasActiveFilters(filters);
 
-  const setFilter = (key: "query" | "client", value: string) => {
+  const groups = useMemo(() => {
+    const map = new Map<string, Task[]>();
+    for (const task of filtered) {
+      map.set(task.project, [...(map.get(task.project) ?? []), task]);
+    }
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], "ru"));
+  }, [filtered]);
+
+  const setFilter = (key: "query" | "project", value: string) => {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -104,17 +140,20 @@ export function TasksPage() {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
-        for (const param of ["q", "type", "client"]) next.delete(param);
+        for (const param of ["q", "type", "project"]) next.delete(param);
         return next;
       },
       { replace: true },
     );
   };
 
-  const persist = async (tasks: Task[]) => {
+  const persist = async (next: Project[]) => {
     if (!data) return;
     try {
-      const result = await save.mutateAsync({ tasks, revision: data.revisions.tasks });
+      const result = await save.mutateAsync({
+        projects: toDoc(next) as never,
+        revision: data.revisions.projects,
+      });
       if (result.ok) toast.success("Сохранено");
       else if (result.conflict) toast.error("Файл изменён на диске — перечитайте конфиг");
       else toast.error("Конфиг не сохранён", { description: result.issues?.[0]?.message });
@@ -131,10 +170,21 @@ export function TasksPage() {
     }
   };
 
+  const mapTasks = (projectName: string, mapper: (task: Task) => Task | null) =>
+    projects.map((project) =>
+      project.name === projectName
+        ? {
+            ...project,
+            tasks: project.tasks
+              .map(mapper)
+              .filter((task): task is Task => task !== null),
+          }
+        : project,
+    );
+
   const toggle = (task: Task) => {
-    if (!data) return;
     void persist(
-      data.tasks.map((item) =>
+      mapTasks(task.project, (item) =>
         item.name === task.name ? { ...item, enabled: !item.enabled } : item,
       ),
     );
@@ -142,7 +192,11 @@ export function TasksPage() {
 
   const remove = async () => {
     if (!data || !deleting) return;
-    await persist(data.tasks.filter((item) => item.name !== deleting.name));
+    await persist(
+      mapTasks(deleting.project, (item) =>
+        item.name === deleting.name ? null : item,
+      ),
+    );
     setDeleting(null);
   };
 
@@ -150,10 +204,10 @@ export function TasksPage() {
     <div className="space-y-5">
       <PageHeader
         title="Задачи"
-        subtitle="Что бекапить, куда и по какому расписанию."
+        subtitle="Что бекапить, куда и по какому расписанию. Задачи сгруппированы по проектам."
         actions={
           <Button asChild>
-            <Link to="/tasks/new">
+            <Link to="/projects">
               <Plus /> Добавить задачу
             </Link>
           </Button>
@@ -173,8 +227,8 @@ export function TasksPage() {
                   <SearchFilter
                     value={filters.query}
                     onChange={(query) => setFilter("query", query)}
-                    placeholder="Поиск по названию"
-                    label="Поиск задач по названию"
+                    placeholder="Поиск по задаче или проекту"
+                    label="Поиск задач по названию или проекту"
                   />
                   <FacetedFilter
                     title="Типы"
@@ -183,11 +237,11 @@ export function TasksPage() {
                     onChange={setTypes}
                   />
                   <SelectFilter
-                    label="Клиент"
-                    value={filters.client}
-                    options={clients}
-                    allLabel="Все клиенты"
-                    onChange={(client) => setFilter("client", client)}
+                    label="Проект"
+                    value={filters.project}
+                    options={projectChoices}
+                    allLabel="Все проекты"
+                    onChange={(project) => setFilter("project", project)}
                   />
                 </>
               }
@@ -205,59 +259,75 @@ export function TasksPage() {
                 <TableRow>
                   <TableHead>Задача</TableHead>
                   <TableHead>Тип</TableHead>
-                  <TableHead>Клиент</TableHead>
+                  <TableHead>Источник</TableHead>
                   <TableHead>Расписания</TableHead>
                   <TableHead>Вкл.</TableHead>
                   <TableHead className="w-24" />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((task) => (
-                  <TableRow key={task.name}>
-                    <TableCell>
-                      <Link
-                        to={`/tasks/${encodeURIComponent(task.name)}`}
-                        className="font-medium hover:text-accent"
-                      >
-                        {task.name}
-                      </Link>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{TYPE_LABEL[task.type]}</Badge>
-                    </TableCell>
-                    <TableCell className="text-sm text-muted">{task.client}</TableCell>
-                    <TableCell>
-                      <div className="space-y-0.5 text-xs text-muted">
-                        {scheduleText(task).map((line) => (
-                          <div key={line}>{line}</div>
-                        ))}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Switch
-                        checked={task.enabled}
-                        onCheckedChange={() => toggle(task)}
-                        disabled={save.isPending}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-1">
-                        <Button variant="ghost" size="icon" asChild title="Изменить">
-                          <Link to={`/tasks/${encodeURIComponent(task.name)}/edit`}>
-                            <Pencil />
-                          </Link>
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          title="Удалить"
-                          onClick={() => setDeleting(task)}
+                {groups.map(([project, projectTasks]) => (
+                  <Fragment key={project}>
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={6} className="bg-surface-2/50 py-2">
+                        <Link
+                          to="/projects"
+                          className="text-[11px] font-medium uppercase tracking-[0.12em] text-muted hover:text-accent"
                         >
-                          <Trash2 />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
+                          {project} · {projectTasks.length}
+                        </Link>
+                      </TableCell>
+                    </TableRow>
+                    {projectTasks.map((task) => (
+                      <TableRow key={`${task.project}/${task.name}`}>
+                        <TableCell>
+                          <Link
+                            to={`/tasks/${encodeURIComponent(task.project)}/${encodeURIComponent(task.name)}`}
+                            className="font-medium hover:text-accent"
+                          >
+                            {task.name}
+                          </Link>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline">{TYPE_LABEL[task.type]}</Badge>
+                        </TableCell>
+                        <TableCell className="text-sm text-muted">{task.source}</TableCell>
+                        <TableCell>
+                          <div className="space-y-0.5 text-xs text-muted">
+                            {scheduleText(task).map((line) => (
+                              <div key={line}>{line}</div>
+                            ))}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Switch
+                            checked={task.enabled}
+                            onCheckedChange={() => toggle(task)}
+                            disabled={save.isPending}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center justify-end gap-1">
+                            <Button variant="ghost" size="icon" asChild title="Изменить">
+                              <Link
+                                to={`/tasks/${encodeURIComponent(task.project)}/${encodeURIComponent(task.name)}/edit`}
+                              >
+                                <Pencil />
+                              </Link>
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              title="Удалить"
+                              onClick={() => setDeleting(task)}
+                            >
+                              <Trash2 />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </Fragment>
                 ))}
                 {filtered.length === 0 ? (
                   <TableRow>
@@ -284,7 +354,9 @@ export function TasksPage() {
       <Dialog open={Boolean(deleting)} onOpenChange={(open) => !open && setDeleting(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Удалить задачу «{deleting?.name}»?</DialogTitle>
+            <DialogTitle>
+              Удалить задачу «{deleting?.project}/{deleting?.name}»?
+            </DialogTitle>
             <DialogDescription>
               Из конфига задача исчезнет. Уже сделанные снимки на HDD и в S3 останутся.
             </DialogDescription>

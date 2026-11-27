@@ -11,39 +11,61 @@ import { Input, Textarea } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { DEFAULT_AT, FREQS, type Freq } from "@shared/schedule";
-import type { Client, Issue, Task } from "@shared/schemas";
+import {
+  DEFAULT_RETENTION,
+  EVERY_PRESETS,
+  parseCadence,
+  type Retention,
+  type RetentionKey,
+} from "@shared/schedule";
+import type { Issue, Project, Source, Task } from "@shared/schemas";
 import { ApiError, api, type SaveResult } from "@/lib/api";
-import { FREQ_LABEL, TYPE_LABEL, plural } from "@/lib/format";
-import { useClients, useSaveTasks, useSecrets, useSettings, useTasks } from "@/lib/queries";
-import { secretIsSet, taskPasswordName, taskS3SecretName } from "@/lib/secrets";
-import { cn } from "@/lib/utils";
+import {
+  TYPE_LABEL,
+  atHint,
+  defaultAt,
+  everyLabel,
+  plural,
+  retentionSpan,
+} from "@/lib/format";
+import { useProjects, useSaveProjects, useSettings } from "@/lib/queries";
+import { taskPasswordName } from "@/lib/secrets";
 
-const AT_HINT: Record<Freq, string> = {
-  daily: '"03:30"',
-  weekly: '"sun 04:00"',
-  monthly: '"1 05:00"',
-  quarterly: '"1 05:00"',
-};
+const RETENTION_FIELDS: Array<{ key: RetentionKey; label: string }> = [
+  { key: "last", label: "Последних" },
+  { key: "hours", label: "Часов" },
+  { key: "days", label: "Дней" },
+  { key: "weeks", label: "Недель" },
+  { key: "months", label: "Месяцев" },
+  { key: "quarters", label: "Кварталов" },
+];
 
-function blankTask(clients: Record<string, Client>): Task {
-  const ssh = Object.entries(clients).find(([, client]) => client.type === "ssh")?.[0] ?? "";
+function firstSource(sources: Record<string, Source>, type: "ssh" | "s3"): string {
+  return Object.entries(sources).find(([, source]) => source.type === type)?.[0] ?? "";
+}
+
+function blankTask(
+  project: string,
+  projectData: Project,
+  defaults: Retention,
+): Task {
   return {
+    project,
     name: "",
     type: "files",
-    client: ssh,
+    source: firstSource(projectData.sources, "ssh"),
     enabled: true,
     path: "",
     exclude: [],
-    local: { daily: { at: DEFAULT_AT.daily } },
-    s3: {},
+    local: { every: "1d", at: "03:00", retention: { ...defaults } },
+    s3: null,
   };
 }
 
 function validateDraft(
   draft: Task,
+  project: Project,
   others: Task[],
-  clients: Record<string, Client>,
   s3Available: boolean,
 ): Issue[] {
   const issues: Issue[] = [];
@@ -54,13 +76,13 @@ function validateDraft(
     push("name", "только латиница, цифры, - и _");
   else if (others.some((task) => task.name === draft.name)) push("name", "имя повторяется");
 
-  const client = clients[draft.client];
-  if (!draft.client) push("client", "выберите клиента");
-  else if (!client) push("client", "клиент не найден в clients.yaml");
-  else if (draft.type === "s3" && client.type !== "s3")
-    push("client", "для облачного хранилища нужен клиент типа s3");
-  else if (draft.type !== "s3" && client.type !== "ssh")
-    push("client", "для файлов и баз данных нужен клиент типа ssh");
+  const source = project.sources[draft.source];
+  if (!draft.source) push("source", "выберите источник");
+  else if (!source) push("source", "источник не найден в проекте");
+  else if (draft.type === "s3" && source.type !== "s3")
+    push("source", "для облачного хранилища нужен источник типа s3");
+  else if (draft.type !== "s3" && source.type !== "ssh")
+    push("source", "для файлов и баз данных нужен источник типа ssh");
 
   if (draft.type === "files" && !draft.path?.trim()) push("path", "укажите путь на сервере");
   if (draft.type === "mysql" || draft.type === "postgres") {
@@ -70,38 +92,52 @@ function validateDraft(
     if (!db?.database.trim()) push(`${key}.database`, "укажите базу");
     if (!db?.password_env.trim()) push(`${key}.password_env`, "укажите имя переменной");
   }
-  if (draft.type === "s3" && !draft.source?.bucket.trim()) push("source.bucket", "укажите bucket");
 
-  const localFreqs = Object.keys(draft.local) as Freq[];
-  const s3Freqs = Object.keys(draft.s3) as Freq[];
-  if (!localFreqs.length && !s3Freqs.length) push("local", "включите хотя бы одну частоту");
-  if (s3Freqs.length && !localFreqs.length)
+  if (!draft.local && !draft.s3) push("local", "включите HDD и/или S3");
+  if (draft.s3 && !draft.local)
     push("s3", "сторона S3 требует HDD: копия в S3 загружается из локального снимка");
-  if (s3Freqs.length && !s3Available) push("s3", "в settings.yaml не задан s3_target");
+  if (draft.s3 && !s3Available) push("s3", "в settings.yaml не задан s3_target");
 
   for (const side of ["local", "s3"] as const) {
-    for (const freq of FREQS) {
-      const opts = draft[side][freq];
-      if (!opts) continue;
-      if (opts.keep !== undefined && opts.keep < 1) {
-        push(`${side}.${freq}.keep`, "минимум 1 копия");
-      }
-      const at = opts.at ?? DEFAULT_AT[freq];
-      try {
-        // проверка формата времени без побочных эффектов
-        const parts = at.trim().split(/\s+/);
-        const time = parts.length === 1 ? parts[0] : parts[1];
-        if (!/^\d{1,2}:\d{2}$/.test(time ?? "")) throw new Error("format");
-      } catch {
-        push(`${side}.${freq}.at`, `неверный формат, например ${AT_HINT[freq]}`);
-      }
+    const value = draft[side];
+    if (!value) continue;
+    try {
+      parseCadence(value.every, value.at);
+    } catch (error) {
+      push(`${side}.at`, (error as Error).message);
     }
   }
   return issues;
 }
 
-function mapIssues(issues: Issue[], index: number): Issue[] {
-  const prefix = `tasks.${index}.`;
+function withoutProject(task: Task): Record<string, unknown> {
+  return {
+    name: task.name,
+    type: task.type,
+    source: task.source,
+    enabled: task.enabled,
+    ...(task.path !== undefined ? { path: task.path } : {}),
+    exclude: task.exclude,
+    ...(task.mysql ? { mysql: task.mysql } : {}),
+    ...(task.postgres ? { postgres: task.postgres } : {}),
+    local: task.local,
+    s3: task.s3,
+  };
+}
+
+function toDoc(projects: Project[]) {
+  const doc: Record<string, { sources: Record<string, Source>; tasks: unknown[] }> = {};
+  for (const project of projects) {
+    doc[project.name] = {
+      sources: project.sources,
+      tasks: project.tasks.map(withoutProject),
+    };
+  }
+  return doc;
+}
+
+function mapIssues(issues: Issue[], project: string, index: number): Issue[] {
+  const prefix = `projects.${project}.tasks.${index}.`;
   return issues
     .filter((issue) => issue.path.startsWith(prefix))
     .map((issue) => ({ path: issue.path.slice(prefix.length), message: issue.message }));
@@ -128,23 +164,36 @@ function SideEditor({
   draft: Task;
   onChange: (task: Task) => void;
   errors: (path: string) => string | undefined;
-  defaults: Record<Freq, number>;
+  defaults: Retention;
 }) {
   const value = draft[side];
 
-  const toggle = (freq: Freq, enabled: boolean) => {
-    const next = { ...value };
-    if (enabled) next[freq] = { at: DEFAULT_AT[freq] };
-    else delete next[freq];
-    onChange({ ...draft, [side]: next });
-  };
-
-  const update = (freq: Freq, patch: Record<string, unknown>) => {
+  const toggle = (enabled: boolean) => {
     onChange({
       ...draft,
-      [side]: { ...value, [freq]: { ...value[freq], ...patch } },
+      [side]: enabled
+        ? {
+            every: side === "local" ? "1d" : "1w",
+            at: side === "local" ? "03:00" : "sun 04:00",
+            retention: { ...defaults },
+          }
+        : null,
     });
   };
+
+  const update = (patch: Partial<{ every: string; at?: string; retention: Retention }>) => {
+    if (!value) return;
+    onChange({ ...draft, [side]: { ...value, ...patch } });
+  };
+
+  const updateRetention = (key: RetentionKey, amount: number) => {
+    if (!value) return;
+    update({ retention: { ...value.retention, [key]: amount } });
+  };
+
+  const presets = EVERY_PRESETS.includes(value?.every as never)
+    ? [...EVERY_PRESETS]
+    : [...EVERY_PRESETS, value?.every ?? "1d"];
 
   return (
     <div className="rounded-[14px] border border-border bg-surface-2/40 p-4">
@@ -155,54 +204,79 @@ function SideEditor({
             {side === "local" ? "копия на локальный диск" : "загрузка в холодное хранилище"}
           </div>
         </div>
+        <Switch checked={Boolean(value)} onCheckedChange={toggle} />
       </div>
 
-      <div className="mt-3 space-y-2">
-        {FREQS.map((freq) => {
-          const opts = value[freq];
-          return (
-            <div
-              key={freq}
-              className={cn(
-                "rounded-xl border px-3 py-2 transition-colors",
-                opts ? "border-border bg-surface-3/50" : "border-transparent",
-              )}
-            >
-              <div className="flex items-center gap-3">
-                <Switch checked={Boolean(opts)} onCheckedChange={(checked) => toggle(freq, checked)} />
-                <span className="text-sm">{FREQ_LABEL[freq]}</span>
+      {value ? (
+        <div className="mt-3 space-y-3">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Field label="Частота" error={errors(`${side}.every`)}>
+              <Select
+                items={presets.map((every) => ({ value: every, label: everyLabel(every) }))}
+                value={value.every}
+                onValueChange={(every) => {
+                  if (!every) return;
+                  update({ every, at: defaultAt(every) });
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {presets.map((every) => (
+                    <SelectItem key={every} value={every}>
+                      {everyLabel(every)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="Время / якорь" error={errors(`${side}.at`)} hint={atHint(value.every)}>
+              <Input
+                value={value.at ?? defaultAt(value.every)}
+                onChange={(event) => update({ at: event.target.value })}
+              />
+            </Field>
+          </div>
+
+          <div>
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="text-[11px] font-medium uppercase tracking-[0.12em] text-muted">
+                Хранить
               </div>
-              {opts ? (
-                <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                  <Field label="Время" error={errors(`${side}.${freq}.at`)} hint={AT_HINT[freq]}>
-                    <Input
-                      value={opts.at ?? DEFAULT_AT[freq]}
-                      onChange={(event) => update(freq, { at: event.target.value })}
-                    />
-                  </Field>
-                  <Field
-                    label="Хранить копий"
-                    error={errors(`${side}.${freq}.keep`)}
-                    hint={`по умолчанию ${defaults[freq]}`}
-                  >
-                    <Input
-                      type="number"
-                      min={1}
-                      value={opts.keep ?? ""}
-                      placeholder={String(defaults[freq])}
-                      onChange={(event) =>
-                        update(freq, {
-                          keep: event.target.value ? Number(event.target.value) : undefined,
-                        })
-                      }
-                    />
-                  </Field>
-                </div>
-              ) : null}
+              <div className="text-[11px] text-faint">
+                охват ≈ {retentionSpan(value.retention)}
+              </div>
             </div>
-          );
-        })}
-      </div>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {RETENTION_FIELDS.map((field) => (
+                <label key={field.key} className="space-y-1">
+                  <span className="block text-[11px] text-faint">{field.label}</span>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={value.retention[field.key]}
+                    onChange={(event) =>
+                      updateRetention(
+                        field.key,
+                        Math.max(0, Number(event.target.value) || 0),
+                      )
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="mt-1 text-[11px] text-faint">
+              По одному новейшему снимку за каждый час, день, неделю, месяц и квартал.
+              Ноль отключает правило.
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-3 text-xs text-faint">
+          {side === "local" ? "Копии не создаются" : "Загрузки в облако нет"}
+        </div>
+      )}
 
       {errors(side) ? <div className="mt-2 text-xs text-danger">{errors(side)}</div> : null}
     </div>
@@ -210,52 +284,55 @@ function SideEditor({
 }
 
 export function TaskEditorPage() {
-  const { name = "" } = useParams();
+  const { project = "", name = "" } = useParams();
   const editing = Boolean(name);
   const navigate = useNavigate();
-  const tasksQuery = useTasks();
-  const clientsQuery = useClients();
+  const projectsQuery = useProjects();
   const settingsQuery = useSettings();
-  const save = useSaveTasks();
-  const secretsQuery = useSecrets();
+  const save = useSaveProjects();
 
   const [draft, setDraft] = useState<Task | null>(null);
   const [serverIssues, setServerIssues] = useState<Issue[]>([]);
-  const [password, setPassword] = useState("");
-  const [s3Key, setS3Key] = useState("");
-  const [s3Secret, setS3Secret] = useState("");
   const [excludeText, setExcludeText] = useState("");
 
+  const projectData = projectsQuery.data?.projects.find(
+    (item) => item.name === project,
+  );
+
   useEffect(() => {
-    if (draft || !tasksQuery.data || !clientsQuery.data) return;
+    if (draft || !projectsQuery.data || !projectData) return;
     if (editing) {
-      const found = tasksQuery.data.tasks.find((task) => task.name === name);
+      const found = projectData.tasks.find((task) => task.name === name);
       if (found) {
         setDraft(structuredClone(found));
         setExcludeText(found.exclude.join("\n"));
       }
     } else {
-      setDraft(blankTask(clientsQuery.data.clients));
+      setDraft(
+        blankTask(
+          project,
+          projectData,
+          settingsQuery.data?.retention_defaults ?? DEFAULT_RETENTION,
+        ),
+      );
     }
-  }, [draft, editing, name, tasksQuery.data, clientsQuery.data]);
+  }, [draft, editing, name, project, projectData, projectsQuery.data, settingsQuery.data]);
 
   const index = useMemo(() => {
-    if (!tasksQuery.data) return -1;
+    if (!projectData) return -1;
     return editing
-      ? tasksQuery.data.tasks.findIndex((task) => task.name === name)
-      : tasksQuery.data.tasks.length;
-  }, [tasksQuery.data, editing, name]);
+      ? projectData.tasks.findIndex((task) => task.name === name)
+      : projectData.tasks.length;
+  }, [projectData, editing, name]);
 
   const others = useMemo(
-    () => (tasksQuery.data ? tasksQuery.data.tasks.filter((_, i) => i !== index) : []),
-    [tasksQuery.data, index],
+    () => (projectData ? projectData.tasks.filter((_, i) => i !== index) : []),
+    [projectData, index],
   );
 
   const isDb = draft?.type === "mysql" || draft?.type === "postgres";
   const dbKey = draft?.type === "postgres" ? "postgres" : "mysql";
-
-  const passwordName =
-    (draft && draft[dbKey]?.password_env) || (draft ? taskPasswordName(draft.name) : "");
+  const autoPassword = taskPasswordName(project, draft?.name ?? "");
 
   const normalized = useMemo(() => {
     if (!draft) return null;
@@ -267,30 +344,29 @@ export function TaskEditorPage() {
         user: "",
         database: "",
         ...draft[dbKey],
-        password_env: passwordName,
+        password_env: draft[dbKey]?.password_env || autoPassword,
       },
     };
-  }, [draft, passwordName, isDb, dbKey]);
+  }, [draft, autoPassword, isDb, dbKey]);
 
   const candidate = useMemo(() => {
-    if (!tasksQuery.data || !normalized || index < 0) return null;
-    const list = [...tasksQuery.data.tasks];
-    if (editing) list[index] = normalized;
-    else list.push(normalized);
-    return list;
-  }, [tasksQuery.data, normalized, index, editing]);
+    if (!projectsQuery.data || !normalized || !projectData || index < 0) return null;
+    const projects: Project[] = projectsQuery.data.projects.map((item) => {
+      if (item.name !== project) return item;
+      const tasks = [...item.tasks];
+      if (editing) tasks[index] = normalized;
+      else tasks.push(normalized);
+      return { ...item, tasks };
+    });
+    return toDoc(projects);
+  }, [projectsQuery.data, normalized, projectData, index, editing, project]);
 
   const localIssues = useMemo(
     () =>
-      draft
-        ? validateDraft(
-            draft,
-            others,
-            clientsQuery.data?.clients ?? {},
-            Boolean(settingsQuery.data?.s3_target),
-          )
+      draft && projectData
+        ? validateDraft(draft, projectData, others, Boolean(settingsQuery.data?.s3_target))
         : [],
-    [draft, others, clientsQuery.data, settingsQuery.data],
+    [draft, projectData, others, settingsQuery.data],
   );
 
   const candidateKey = candidate ? JSON.stringify(candidate) : "";
@@ -300,8 +376,8 @@ export function TaskEditorPage() {
     let active = true;
     const timer = setTimeout(async () => {
       try {
-        const result = await api.validate("tasks", { tasks: candidate });
-        if (active) setServerIssues(mapIssues(result.issues, index));
+        const result = await api.validate("projects", { projects: candidate });
+        if (active) setServerIssues(mapIssues(result.issues, project, index));
       } catch {
         // сервер недоступен — остаются локальные проверки
       }
@@ -310,33 +386,31 @@ export function TaskEditorPage() {
       active = false;
       clearTimeout(timer);
     };
-  // запрос только при смене содержимого (candidateKey), не при каждом новом объекте
+  // запрос только при смене содержимого (candidateKey)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [candidateKey, index]);
 
-  const passwordSet = secretIsSet(secretsQuery.data, passwordName);
-  const keySet = secretIsSet(secretsQuery.data, draft?.source?.access_key_env ?? "");
-  const secretSet = secretIsSet(secretsQuery.data, draft?.source?.secret_key_env ?? "");
-  const secretIssues = useMemo<Issue[]>(() => {
-    if (!draft) return [];
-    if (draft.type === "s3") {
-      const found: Issue[] = [];
-      if (!keySet && !s3Key.trim()) found.push({ path: "source.access_key_env", message: "задайте ключ доступа" });
-      if (!secretSet && !s3Secret.trim()) found.push({ path: "source.secret_key_env", message: "задайте секрет" });
-      return found;
-    }
-    if (!isDb) return [];
-    if (passwordSet || password.trim()) return [];
-    return [{ path: `${dbKey}.password_env`, message: "задайте пароль" }];
-  }, [draft, isDb, dbKey, passwordSet, password, keySet, secretSet, s3Key, s3Secret]);
-
   const issues = useMemo(
-    () => dedupe([...localIssues, ...secretIssues, ...serverIssues]),
-    [localIssues, secretIssues, serverIssues],
+    () => dedupe([...localIssues, ...serverIssues]),
+    [localIssues, serverIssues],
   );
   const error = (path: string) => issues.find((issue) => issue.path === path)?.message;
 
-  if (editing && tasksQuery.data && !draft) {
+  if (projectsQuery.data && !projectData) {
+    return (
+      <EmptyState
+        title="Проект не найден"
+        description="Возможно, он был переименован или удалён."
+        action={
+          <Button asChild variant="secondary">
+            <Link to="/projects">К проектам</Link>
+          </Button>
+        }
+      />
+    );
+  }
+
+  if (editing && projectData && !draft) {
     return (
       <EmptyState
         title="Задача не найдена"
@@ -350,13 +424,7 @@ export function TaskEditorPage() {
     );
   }
 
-  if (
-    !draft ||
-    !tasksQuery.data ||
-    !clientsQuery.data ||
-    !settingsQuery.data ||
-    !secretsQuery.data
-  ) {
+  if (!draft || !projectsQuery.data || !settingsQuery.data || !projectData) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-14 w-1/2" />
@@ -365,79 +433,56 @@ export function TaskEditorPage() {
     );
   }
 
-  const clients = clientsQuery.data.clients;
-  const defaults = settingsQuery.data.keep_defaults;
+  const defaults = settingsQuery.data.retention_defaults;
   const db = draft[dbKey];
   const dbLabel = draft.type === "postgres" ? "PostgreSQL" : "MySQL";
-  const mirror = draft.type === "s3";
-  const expectedType = mirror ? "s3" : "ssh";
-  const clientOptions = Object.entries(clients).filter(([, client]) => client.type === expectedType);
+  const expectedType = draft.type === "s3" ? "s3" : "ssh";
+  const sourceOptions = Object.entries(projectData.sources).filter(
+    ([, source]) => source.type === expectedType,
+  );
 
   const changeType = (type: Task["type"]) => {
     const wanted = type === "s3" ? "s3" : "ssh";
-    const current = clients[draft.client];
-    const client =
+    const current = projectData.sources[draft.source];
+    const source =
       current?.type === wanted
-        ? draft.client
-        : (Object.entries(clients).find(([, item]) => item.type === wanted)?.[0] ?? "");
+        ? draft.source
+        : firstSource(projectData.sources, wanted);
     const key = type === "postgres" ? "postgres" : "mysql";
     const needsBlock = (type === "mysql" || type === "postgres") && !draft[key];
-    const next: Task = {
+    setDraft({
       ...draft,
       type,
-      client,
+      source,
       ...(needsBlock
         ? {
             [key]: {
               host: "localhost",
               user: "",
               database: "",
-              password_env: taskPasswordName(draft.name),
+              password_env: taskPasswordName(project, draft.name),
             },
           }
         : {}),
-    };
-    if (type === "s3") {
-      next.source = draft.source ?? {
-        bucket: "",
-        access_key_env: taskS3SecretName(draft.name, "key"),
-        secret_key_env: taskS3SecretName(draft.name, "secret"),
-      };
-    } else {
-      delete next.source;
-    }
-    setDraft(next);
+    });
   };
 
   const onSubmit = async () => {
     if (!candidate) return;
     try {
-      const changes: Record<string, string> = {};
-      if (isDb && password.trim()) {
-        changes[passwordName] = password.trim();
-      }
-      if (draft.type === "s3" && draft.source) {
-        if (s3Key.trim()) changes[draft.source.access_key_env] = s3Key.trim();
-        if (s3Secret.trim()) changes[draft.source.secret_key_env] = s3Secret.trim();
-      }
       const result = await save.mutateAsync({
-        tasks: candidate,
-        revision: tasksQuery.data.revisions.tasks,
-        secrets: changes,
-        secretsRevision: secretsQuery.data.revision,
+        projects: candidate as never,
+        revision: projectsQuery.data.revisions.projects,
       });
       if (result.ok) {
-        setPassword("");
-        setS3Key("");
-        setS3Secret("");
         toast.success(editing ? "Задача сохранена" : "Задача добавлена");
-        navigate(`/tasks/${encodeURIComponent(draft.name)}`);
+        navigate(`/tasks/${encodeURIComponent(project)}/${encodeURIComponent(draft.name)}`);
       } else if (result.conflict) {
         toast.error("Файл изменён на диске", {
           description: "Нажмите «Перечитать конфиг» в верхней панели и попробуйте снова.",
         });
       } else {
-        setServerIssues(mapIssues(result.issues ?? [], index));
+        setServerIssues(mapIssues(result.issues ?? [], project, index));
         toast.error("Проверьте поля формы");
       }
     } catch (caught) {
@@ -450,7 +495,7 @@ export function TaskEditorPage() {
           return;
         }
         if (payload?.issues?.length) {
-          setServerIssues(mapIssues(payload.issues, index));
+          setServerIssues(mapIssues(payload.issues, project, index));
           toast.error("Проверьте поля формы");
           return;
         }
@@ -459,14 +504,18 @@ export function TaskEditorPage() {
     }
   };
 
+  const backTo = editing
+    ? `/tasks/${encodeURIComponent(project)}/${encodeURIComponent(draft.name)}`
+    : "/tasks";
+
   return (
     <div className="space-y-5">
       <PageHeader
         title={editing ? `Задача ${draft.name}` : "Новая задача"}
-        subtitle="Изменения сохраняются в tasks.yaml и сразу попадают в расписание."
+        subtitle={`Проект ${project}. Изменения сохраняются в projects.yaml и сразу попадают в расписание.`}
         actions={
           <Button asChild variant="ghost">
-            <Link to={editing ? `/tasks/${encodeURIComponent(draft.name)}` : "/tasks"}>
+            <Link to={backTo}>
               <ArrowLeft /> Назад
             </Link>
           </Button>
@@ -478,43 +527,32 @@ export function TaskEditorPage() {
           <Card className="p-5">
             <SectionLabel>Основное</SectionLabel>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Имя" error={error("name")} hint={editing ? "имя менять нельзя" : "латиница, цифры, - и _"}>
+              <Field
+                label="Имя"
+                error={error("name")}
+                hint={editing ? "имя менять нельзя" : "латиница, цифры, - и _"}
+              >
                 <Input
                   value={draft.name}
                   disabled={editing}
                   onChange={(event) => {
                     const value = event.target.value;
-                    const auto = taskPasswordName(draft.name);
-                    const source = draft.source;
+                    const key = draft.type === "postgres" ? "postgres" : "mysql";
                     setDraft({
                       ...draft,
                       name: value,
-                      [dbKey]:
-                        draft[dbKey] &&
-                        (!draft[dbKey].password_env ||
-                          draft[dbKey].password_env === auto)
-                          ? { ...draft[dbKey], password_env: taskPasswordName(value) }
-                          : draft[dbKey],
-                      ...(source
-                        ? {
-                            source: {
-                              ...source,
-                              access_key_env:
-                                !source.access_key_env ||
-                                source.access_key_env === taskS3SecretName(draft.name, "key")
-                                  ? taskS3SecretName(value, "key")
-                                  : source.access_key_env,
-                              secret_key_env:
-                                !source.secret_key_env ||
-                                source.secret_key_env === taskS3SecretName(draft.name, "secret")
-                                  ? taskS3SecretName(value, "secret")
-                                  : source.secret_key_env,
-                            },
-                          }
-                        : {}),
+                      [key]:
+                        draft[key] &&
+                        (!draft[key].password_env ||
+                          draft[key].password_env === taskPasswordName(project, draft.name))
+                          ? {
+                              ...draft[key],
+                              password_env: taskPasswordName(project, value),
+                            }
+                          : draft[key],
                     });
                   }}
-                  placeholder="site1-files"
+                  placeholder="files"
                 />
               </Field>
               <Field label="Тип" error={error("type")}>
@@ -540,20 +578,20 @@ export function TaskEditorPage() {
                 </Select>
               </Field>
               <Field
-                label="Клиент"
-                error={error("client")}
-                hint={clientOptions.length ? undefined : `нет клиентов типа ${expectedType}`}
+                label="Источник"
+                error={error("source")}
+                hint={sourceOptions.length ? undefined : `нет источников типа ${expectedType}`}
               >
                 <Select
-                  items={clientOptions.map(([key]) => ({ value: key, label: key }))}
-                  value={draft.client}
-                  onValueChange={(value) => setDraft({ ...draft, client: value ?? "" })}
+                  items={sourceOptions.map(([key]) => ({ value: key, label: key }))}
+                  value={draft.source}
+                  onValueChange={(value) => setDraft({ ...draft, source: value ?? "" })}
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder="Выберите клиента" />
+                    <SelectValue placeholder="Выберите источник" />
                   </SelectTrigger>
                   <SelectContent>
-                    {clientOptions.map(([key]) => (
+                    {sourceOptions.map(([key]) => (
                       <SelectItem key={key} value={key}>
                         {key}
                       </SelectItem>
@@ -596,7 +634,10 @@ export function TaskEditorPage() {
                     onChange={(event) =>
                       setDraft({
                         ...draft,
-                        [dbKey]: { ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }), user: event.target.value },
+                        [dbKey]: {
+                          ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }),
+                          user: event.target.value,
+                        },
                       })
                     }
                   />
@@ -607,7 +648,10 @@ export function TaskEditorPage() {
                     onChange={(event) =>
                       setDraft({
                         ...draft,
-                        [dbKey]: { ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }), database: event.target.value },
+                        [dbKey]: {
+                          ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }),
+                          database: event.target.value,
+                        },
                       })
                     }
                   />
@@ -618,71 +662,31 @@ export function TaskEditorPage() {
                     onChange={(event) =>
                       setDraft({
                         ...draft,
-                        [dbKey]: { ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }), host: event.target.value },
-                      })
-                    }
-                  />
-                </Field>
-                <Field
-                  label={`Пароль ${dbLabel}`}
-                  error={error(`${dbKey}.password_env`)}
-                  hint={`${passwordName} · ${passwordSet ? "задана" : "не задана"}`}
-                >
-                  <Input
-                    type="password"
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    placeholder={passwordSet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
-                  />
-                </Field>
-              </div>
-            </Card>
-          ) : null}
-
-          {draft.type === "s3" ? (
-            <Card className="p-5">
-              <SectionLabel>Облачное хранилище</SectionLabel>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Bucket" error={error("source.bucket")} className="sm:col-span-2">
-                  <Input
-                    value={draft.source?.bucket ?? ""}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        source: {
-                          bucket: event.target.value,
-                          access_key_env: draft.source?.access_key_env ?? "",
-                          secret_key_env: draft.source?.secret_key_env ?? "",
+                        [dbKey]: {
+                          ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }),
+                          host: event.target.value,
                         },
                       })
                     }
                   />
                 </Field>
                 <Field
-                  label="Access key"
-                  error={error("source.access_key_env")}
-                  hint={`${draft.source?.access_key_env ?? ""} · ${keySet ? "задана" : "не задана"}`}
+                  label="Пароль (имя переменной)"
+                  error={error(`${dbKey}.password_env`)}
+                  hint="значение задаётся в настройках"
                 >
                   <Input
-                    type="password"
-                    autoComplete="new-password"
-                    value={s3Key}
-                    onChange={(event) => setS3Key(event.target.value)}
-                    placeholder={keySet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
-                  />
-                </Field>
-                <Field
-                  label="Secret key"
-                  error={error("source.secret_key_env")}
-                  hint={`${draft.source?.secret_key_env ?? ""} · ${secretSet ? "задана" : "не задана"}`}
-                >
-                  <Input
-                    type="password"
-                    autoComplete="new-password"
-                    value={s3Secret}
-                    onChange={(event) => setS3Secret(event.target.value)}
-                    placeholder={secretSet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
+                    value={db?.password_env ?? ""}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        [dbKey]: {
+                          ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }),
+                          password_env: event.target.value,
+                        },
+                      })
+                    }
+                    placeholder={autoPassword}
                   />
                 </Field>
               </div>
@@ -734,9 +738,7 @@ export function TaskEditorPage() {
                     });
                   }}
                   placeholder={
-                    isDb
-                      ? "sessions\nlogs\nshop.cache_items"
-                      : "node_modules/\nvendor/\ncache/"
+                    isDb ? "sessions\nlogs\nshop.cache_items" : "node_modules/\nvendor/\ncache/"
                   }
                 />
               </Field>
@@ -750,12 +752,12 @@ export function TaskEditorPage() {
             <div className="mt-2 space-y-1 text-sm">
               <div className="font-medium">{draft.name || "без имени"}</div>
               <div className="text-xs text-muted">
-                {TYPE_LABEL[draft.type]} · {draft.client || "клиент не выбран"}
+                {TYPE_LABEL[draft.type]} · {draft.source || "источник не выбран"}
               </div>
               <div className="text-xs text-faint">
-                {Object.keys(draft.local).length + Object.keys(draft.s3).length}{" "}
+                {Number(Boolean(draft.local)) + Number(Boolean(draft.s3))}{" "}
                 {plural(
-                  Object.keys(draft.local).length + Object.keys(draft.s3).length,
+                  Number(Boolean(draft.local)) + Number(Boolean(draft.s3)),
                   "расписание",
                   "расписания",
                   "расписаний",
@@ -776,16 +778,14 @@ export function TaskEditorPage() {
                 <Save /> {save.isPending ? "Сохраняю…" : "Сохранить"}
               </Button>
               <Button asChild variant="ghost">
-                <Link to={editing ? `/tasks/${encodeURIComponent(draft.name)}` : "/tasks"}>
-                  Отмена
-                </Link>
+                <Link to={backTo}>Отмена</Link>
               </Button>
             </div>
           </Card>
 
           <div className="rounded-[14px] border border-border bg-surface-2/40 p-4 text-xs text-faint">
-            Сервер проверяет конфиг целиком: ссылки на клиентов, уникальность имён и требование
-            HDD для стороны S3.
+            Сервер проверяет конфиг целиком: источники проекта, уникальность имён и требование HDD
+            для стороны S3.
           </div>
         </div>
       </div>

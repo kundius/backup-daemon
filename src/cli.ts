@@ -1,12 +1,13 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-import { FREQS, type Freq } from "../shared/schedule.ts";
 import { pathsOf } from "./config/paths.ts";
 import { ConfigError, PROJECT_DIR, loadContext, stateDirOf } from "./config/load.ts";
 import { initSecrets } from "./config/secrets.ts";
 import { ConfigStore } from "./config/store.ts";
 import { checkAll } from "./engine/check.ts";
+import { migrateProjects } from "./migrate.ts";
+import { assertLocalRoot } from "./engine/paths.ts";
 import { Scheduler, type Side } from "./engine/scheduler.ts";
 import { State } from "./engine/state.ts";
 import { acquireLock } from "./lock.ts";
@@ -22,12 +23,14 @@ const HELP = `Использование: node src/main.ts <команда> [о�
   status             состояние всех задач
   run                выполнить задачи сейчас
   daemon             работать по расписанию и отдавать веб-интерфейс
+  migrate-projects   перенести clients.yaml и tasks.yaml в projects.yaml
 
 Опции:
   --config-dir <путь>   каталог конфигов (по умолчанию config)
-  --task <имя>          только одна задача
+  --task <имя>          только одна задача (или проект/задача)
+  --project <имя>       только один проект
   --side local|s3       только одна сторона
-  --freq daily|weekly|monthly|quarterly
+  --dry-run             для migrate-projects: только показать план
   -h, --help
 `;
 
@@ -39,22 +42,32 @@ function printIssues(error: ConfigError): void {
 }
 
 function printRows(rows: ReturnType<Scheduler["rows"]>): void {
-  const header = ["ЗАДАЧА", "СТОРОНА", "ЧАСТОТА", "СОСТОЯНИЕ", "ПОСЛЕДНИЙ УСПЕХ", "ОШИБКА"];
-  const widths = [24, 7, 8, 10, 19, 40];
+  const header = ["ЗАДАЧА", "СТОРОНА", "РАСПИСАНИЕ", "СОСТОЯНИЕ", "ПОСЛЕДНИЙ УСПЕХ", "ОШИБКА"];
+  const widths = [36, 7, 18, 10, 19, 40];
   const line = (cells: string[]) =>
     cells.map((cell, index) => cell.padEnd(widths[index]).slice(0, widths[index])).join(" ");
   console.log(line(header));
   for (const row of rows) {
     console.log(
       line([
-        row.task,
+        `${row.project}/${row.task}`,
         row.side,
-        row.freq,
+        `${row.every} ${row.at}`,
         row.status,
         row.lastSuccessAt ? row.lastSuccessAt.slice(0, 19).replace("T", " ") : "-",
         row.lastError ?? "",
       ]),
     );
+  }
+}
+
+function ensureLocalRoot(localRoot: string): boolean {
+  try {
+    assertLocalRoot(localRoot);
+    return true;
+  } catch (error) {
+    console.error((error as Error).message);
+    return false;
   }
 }
 
@@ -67,8 +80,9 @@ export async function main(argv: string[]): Promise<number> {
       options: {
         "config-dir": { type: "string" },
         task: { type: "string" },
+        project: { type: "string" },
         side: { type: "string" },
-        freq: { type: "string" },
+        "dry-run": { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -82,7 +96,7 @@ export async function main(argv: string[]): Promise<number> {
     console.log(HELP);
     return 0;
   }
-  if (!["check", "status", "run", "daemon"].includes(command)) {
+  if (!["check", "status", "run", "daemon", "migrate-projects"].includes(command)) {
     console.error(`Неизвестная команда: ${command}\n`);
     console.log(HELP);
     return 2;
@@ -91,6 +105,22 @@ export async function main(argv: string[]): Promise<number> {
   const configDir = path.resolve(
     parsed.values["config-dir"] ?? path.join(PROJECT_DIR, "config"),
   );
+
+  if (command === "migrate-projects") {
+    try {
+      const lines = migrateProjects({
+        configDir,
+        dryRun: Boolean(parsed.values["dry-run"]),
+      });
+      for (const line of lines) console.log(line);
+      if (parsed.values["dry-run"]) console.log("\nЭто план. Повторите без --dry-run.");
+      return 0;
+    } catch (error) {
+      if (error instanceof ConfigError) printIssues(error);
+      else console.error((error as Error).message);
+      return 2;
+    }
+  }
 
   let config;
   try {
@@ -132,21 +162,21 @@ export async function main(argv: string[]): Promise<number> {
       console.error("--side должен быть local или s3");
       return 2;
     }
-    const freq = parsed.values.freq as Freq | undefined;
-    if (freq && !(FREQS as readonly string[]).includes(freq)) {
-      console.error(`--freq должен быть одним из: ${FREQS.join(", ")}`);
-      return 2;
-    }
+    const task = parsed.values.task;
+    const taskProject = task?.includes("/") ? task.slice(0, task.indexOf("/")) : undefined;
+    const taskName = task?.includes("/") ? task.slice(task.indexOf("/") + 1) : task;
     const selected = scheduler.jobs.filter(
       (job) =>
-        (!parsed.values.task || job.task.name === parsed.values.task) &&
-        (!side || job.side === side) &&
-        (!freq || job.target.freq === freq),
+        (!taskProject || job.task.project === taskProject) &&
+        (!taskName || job.task.name === taskName) &&
+        (!parsed.values.project || job.task.project === parsed.values.project) &&
+        (!side || job.side === side),
     );
     if (!selected.length) {
       console.error("Нет задач, подходящих под фильтры.");
       return 2;
     }
+    if (!ensureLocalRoot(paths.localRoot)) return 1;
     const release = acquireLock(path.join(paths.stateDir, "backup.lock"));
     try {
       const ok = await scheduler.runManual(selected);
@@ -156,6 +186,7 @@ export async function main(argv: string[]): Promise<number> {
     }
   }
 
+  if (!ensureLocalRoot(paths.localRoot)) return 1;
   const release = acquireLock(path.join(paths.stateDir, "backup.lock"));
   const store = new ConfigStore(configDir);
   store.start();

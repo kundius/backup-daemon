@@ -90,7 +90,7 @@ export function CommandPalette({
   const navigation: Command[] = [
     { group: "Перейти", label: "Дашборд", icon: LayoutDashboard, run: () => go("/") },
     { group: "Перейти", label: "Задачи", icon: ListChecks, run: () => go("/tasks") },
-    { group: "Перейти", label: "Клиенты", icon: Server, run: () => go("/clients") },
+    { group: "Перейти", label: "Проекты", icon: Server, run: () => go("/projects") },
     { group: "Перейти", label: "Логи", icon: ScrollText, run: () => go("/logs") },
     { group: "Перейти", label: "Документация", icon: BookOpen, run: () => go("/docs") },
     { group: "Перейти", label: "Настройки", icon: Settings, run: () => go("/settings") },
@@ -99,9 +99,10 @@ export function CommandPalette({
   const tasks: Command[] = (data?.tasks ?? []).map((task) => ({
     group: "Задачи",
     label: task.name,
-    hint: task.client,
-    keywords: task.client,
-    run: () => go(`/tasks/${encodeURIComponent(task.name)}`),
+    hint: task.project,
+    keywords: `${task.project} ${task.source}`,
+    run: () =>
+      go(`/tasks/${encodeURIComponent(task.project)}/${encodeURIComponent(task.name)}`),
   }));
 
   const commands: Command[] = [

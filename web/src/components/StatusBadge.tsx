@@ -25,10 +25,18 @@ export function StatusBadge({
   );
 }
 
-export function TaskLink({ name, className }: { name: string; className?: string }) {
+export function TaskLink({
+  project,
+  name,
+  className,
+}: {
+  project: string;
+  name: string;
+  className?: string;
+}) {
   return (
     <Link
-      to={`/tasks/${encodeURIComponent(name)}`}
+      to={`/tasks/${encodeURIComponent(project)}/${encodeURIComponent(name)}`}
       className={cn("font-medium transition-colors hover:text-accent", className)}
     >
       {name}

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type { Client, Task } from "@shared/schemas";
+import type { Source, Task } from "@shared/schemas";
 import { api } from "./api";
 import { toast } from "sonner";
 
@@ -12,24 +12,24 @@ export function useStatus() {
   });
 }
 
-export function useTasks() {
-  return useQuery({ queryKey: ["tasks"], queryFn: api.tasks, refetchInterval: 5000 });
-}
-
-export function useClients() {
-  return useQuery({ queryKey: ["clients"], queryFn: api.clients, refetchInterval: 5000 });
+export function useProjects() {
+  return useQuery({
+    queryKey: ["projects"],
+    queryFn: api.projects,
+    refetchInterval: 5000,
+  });
 }
 
 export function useSettings() {
   return useQuery({ queryKey: ["settings"], queryFn: api.settings, refetchInterval: 30000 });
 }
 
-export function useTask(name: string) {
+export function useTask(project: string, name: string) {
   return useQuery({
-    queryKey: ["task", name],
-    queryFn: () => api.task(name),
+    queryKey: ["task", project, name],
+    queryFn: () => api.task(project, name),
     refetchInterval: 5000,
-    enabled: Boolean(name),
+    enabled: Boolean(project && name),
   });
 }
 
@@ -80,53 +80,34 @@ export function useReload() {
   });
 }
 
-export function useSaveTasks() {
+export function useSaveProjects() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({
-      tasks,
+      projects,
       revision,
       secrets,
       secretsRevision,
     }: {
-      tasks: Task[];
+      projects: Record<string, { sources: Record<string, Source>; tasks: Task[] }>;
       revision: string;
       secrets?: Record<string, string>;
       secretsRevision?: string;
-    }) => api.saveTasks(tasks, revision, secrets, secretsRevision),
+    }) => api.saveProjects(projects, revision, secrets, secretsRevision),
     onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ["tasks"] });
+      void client.invalidateQueries({ queryKey: ["projects"] });
       void client.invalidateQueries({ queryKey: ["status"] });
       void client.invalidateQueries({ queryKey: ["secrets"] });
+      void client.invalidateQueries({ queryKey: ["task"] });
     },
   });
 }
 
-export function useSaveClients() {
-  const client = useQueryClient();
+export function useCheckSource() {
   return useMutation({
-    mutationFn: ({
-      clients,
-      revision,
-      secrets,
-      secretsRevision,
-    }: {
-      clients: Record<string, Client>;
-      revision: string;
-      secrets?: Record<string, string>;
-      secretsRevision?: string;
-    }) => api.saveClients(clients, revision, secrets, secretsRevision),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ["clients"] });
-      void client.invalidateQueries({ queryKey: ["tasks"] });
-      void client.invalidateQueries({ queryKey: ["status"] });
-      void client.invalidateQueries({ queryKey: ["secrets"] });
-    },
+    mutationFn: ({ project, source }: { project: string; source: string }) =>
+      api.checkSource(project, source),
   });
-}
-
-export function useCheckClient() {
-  return useMutation({ mutationFn: api.checkClient });
 }
 
 export function useSecrets() {

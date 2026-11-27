@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { FREQS } from "../../shared/schedule.ts";
+
 export interface RunRecord {
   startedAt: string;
   finishedAt: string;
@@ -23,6 +25,31 @@ export interface JobState {
 type Data = { jobs: Record<string, JobState> };
 
 const RUNS_LIMIT = 50;
+const FREQ_KEYS = new Set<string>(FREQS);
+
+/** Старые ключи `задача/сторона/частота` → `задача/сторона`. */
+function migrateFreqKeys(jobs: Record<string, JobState>): void {
+  for (const key of Object.keys(jobs)) {
+    const parts = key.split("/");
+    if (parts.length !== 3 || !FREQ_KEYS.has(parts[2])) continue;
+    const merged = `${parts[0]}/${parts[1]}`;
+    const source = jobs[key];
+    const target = (jobs[merged] ??= {});
+    if (
+      source.last_success &&
+      (!target.last_success || source.last_success > target.last_success)
+    ) {
+      target.last_success = source.last_success;
+      target.last_success_at = source.last_success_at ?? target.last_success_at;
+    }
+    if (source.runs?.length) {
+      target.runs = [...(target.runs ?? []), ...source.runs]
+        .sort((a, b) => a.finishedAt.localeCompare(b.finishedAt))
+        .slice(-RUNS_LIMIT);
+    }
+    delete jobs[key];
+  }
+}
 
 export function parseDate(value: string | undefined): Date | null {
   return value ? new Date(value) : null;
@@ -38,6 +65,7 @@ export class State {
       try {
         const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Data;
         this.data = parsed?.jobs ? { jobs: parsed.jobs } : { jobs: {} };
+        migrateFreqKeys(this.data.jobs);
       } catch {
         this.data = { jobs: {} };
       }

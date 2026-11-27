@@ -1,5 +1,13 @@
-import type { Freq } from "@shared/schedule";
-import { DEFAULT_AT, parseAt, lastSlot } from "@shared/schedule";
+import {
+  DEFAULT_AT,
+  lastSlot,
+  nextSlot,
+  parseCadence,
+  parseEvery,
+  retentionSpanDays,
+  type Retention,
+  type Unit,
+} from "@shared/schedule";
 
 export function formatDate(iso: string | null, withTime = true): string {
   if (!iso) return "—";
@@ -52,12 +60,78 @@ export function statusMeta(status: string) {
   return STATUS_META[status] ?? STATUS_META.due;
 }
 
-export const FREQ_LABEL: Record<Freq, string> = {
-  daily: "ежедневно",
-  weekly: "еженедельно",
-  monthly: "ежемесячно",
-  quarterly: "ежеквартально",
+export const EVERY_LABEL: Record<string, string> = {
+  "15m": "каждые 15 минут",
+  "30m": "каждые 30 минут",
+  "1h": "каждый час",
+  "2h": "каждые 2 часа",
+  "4h": "каждые 4 часа",
+  "6h": "каждые 6 часов",
+  "12h": "каждые 12 часов",
+  "1d": "ежедневно",
+  "1w": "еженедельно",
+  "1mo": "ежемесячно",
+  "1q": "ежеквартально",
 };
+
+const UNIT_LABEL: Record<Unit, [string, string, string]> = {
+  m: ["минуту", "минуты", "минут"],
+  h: ["час", "часа", "часов"],
+  d: ["день", "дня", "дней"],
+  w: ["неделю", "недели", "недель"],
+  mo: ["месяц", "месяца", "месяцев"],
+  q: ["квартал", "квартала", "кварталов"],
+};
+
+export function everyLabel(every: string): string {
+  if (EVERY_LABEL[every]) return EVERY_LABEL[every];
+  try {
+    const parsed = parseEvery(every);
+    const [one, few, many] = UNIT_LABEL[parsed.unit];
+    return `каждые ${parsed.amount} ${plural(parsed.amount, one, few, many)}`;
+  } catch {
+    return every;
+  }
+}
+
+export function atHint(every: string): string {
+  try {
+    const parsed = parseEvery(every);
+    if (parsed.unit === "w") return '"sun 04:00"';
+    if (parsed.unit === "mo" || parsed.unit === "q") return '"1 05:00"';
+    return '"03:30"';
+  } catch {
+    return '"03:30"';
+  }
+}
+
+export function defaultAt(every: string): string {
+  try {
+    return DEFAULT_AT[parseEvery(every).unit];
+  } catch {
+    return DEFAULT_AT.d;
+  }
+}
+
+export function formatRetention(retention: Retention): string {
+  const parts: string[] = [];
+  if (retention.last) parts.push(`последние ${retention.last}`);
+  if (retention.hours) parts.push(`${retention.hours} ч`);
+  if (retention.days) parts.push(`${retention.days} дн`);
+  if (retention.weeks) parts.push(`${retention.weeks} нед`);
+  if (retention.months) parts.push(`${retention.months} мес`);
+  if (retention.quarters) parts.push(`${retention.quarters} кв`);
+  return parts.length ? parts.join(" · ") : "только последняя";
+}
+
+export function retentionSpan(retention: Retention): string {
+  const days = retentionSpanDays(retention);
+  if (!days) return "—";
+  if (days < 1) return `${Math.round(days * 24)} ч`;
+  if (days < 30) return `${Math.round(days)} дн`;
+  if (days < 365) return `${Math.round(days / 30)} мес`;
+  return `${(days / 365).toFixed(1).replace(/\.0$/, "")} г`;
+}
 
 export const SIDE_LABEL: Record<"local" | "s3", string> = {
   local: "HDD",
@@ -77,15 +151,9 @@ export function formatDay(day: string): string {
 }
 
 /** Ближайший следующий запуск по расписанию. */
-export function nextRun(freq: Freq, at: string, now = new Date()): Date {
-  const schedule = parseAt(freq, at || DEFAULT_AT[freq]);
-  const slot = lastSlot(schedule, now);
-  const next = new Date(slot);
-  if (freq === "daily") next.setDate(next.getDate() + 1);
-  else if (freq === "weekly") next.setDate(next.getDate() + 7);
-  else if (freq === "quarterly") next.setMonth(next.getMonth() + 3);
-  else next.setMonth(next.getMonth() + 1);
-  return next;
+export function nextRun(every: string, at: string | undefined, now = new Date()): Date {
+  const cadence = parseCadence(every, at);
+  return nextSlot(cadence, lastSlot(cadence, now));
 }
 
 export function formatNextRun(date: Date, now = new Date()): string {

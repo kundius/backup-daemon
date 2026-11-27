@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { archivePattern, targetRemote } from "../src/engine/jobs.ts";
+import { targetRemote } from "../src/engine/jobs.ts";
 import type { LoadedConfig } from "../src/config/load.ts";
 
 vi.mock("../src/config/secrets.ts", () => ({
@@ -17,7 +17,7 @@ function config(): LoadedConfig {
       retry_minutes: 60,
       max_attempts: 3,
       stale_grace_hours: 12,
-      keep_defaults: { daily: 7, weekly: 4, monthly: 12, quarterly: 8 },
+      retention_defaults: { last: 0, hours: 0, days: 7, weeks: 4, months: 12, quarters: 8 },
       web: { enabled: true, host: "127.0.0.1", port: 8787 },
       s3_target: {
         endpoint_env: "TARGET_ENDPOINT",
@@ -26,40 +26,21 @@ function config(): LoadedConfig {
         secret_key_env: "S",
       },
     },
-    clients: {},
+    projects: {},
     tasks: [],
-    revisions: { settings: "a", clients: "b", tasks: "c" },
-    raw: { settings: {}, clients: {}, tasks: {} },
+    revisions: { settings: "a", projects: "b" },
+    raw: { settings: {}, projects: {} },
   };
 }
 
-describe("имена объектов в S3", () => {
-  it("распознаёт архивы нужной частоты", () => {
-    expect(archivePattern("weekly").test("2026-W45.tar.gz")).toBe(true);
-    expect(archivePattern("weekly").test("2026-W45.sql.gz")).toBe(true);
-    expect(archivePattern("daily").test("2026-11-17.tar.gz")).toBe(true);
-    expect(archivePattern("monthly").test("2026-11.sql.gz")).toBe(true);
-    expect(archivePattern("quarterly").test("2026-Q4.tar.gz")).toBe(true);
-    expect(archivePattern("quarterly").test("2026-Q4.sql.gz")).toBe(true);
-    expect(archivePattern("daily").test("2026-11-17.pgdump")).toBe(true);
+describe("пути в S3", () => {
+  it("собирает путь проект/задача", () => {
+    expect(targetRemote(config(), "site", "weekly")).toBe(":s3:b/site/weekly");
   });
 
-  it("не трогает посторонние файлы", () => {
-    expect(archivePattern("daily").test("2026-11-17-extra.tar.gz")).toBe(false);
-    expect(archivePattern("weekly").test("2026-W45.zip")).toBe(false);
-    expect(archivePattern("daily").test("2026-11-17")).toBe(false);
-    expect(archivePattern("quarterly").test("2026-Q5.tar.gz")).toBe(false);
-  });
-
-  it("собирает путь клиент/задача/частота", () => {
-    expect(targetRemote(config(), "site", "weekly")).toBe(
-      ":s3:b/site/weekly",
-    );
-  });
-
-  it("группирует объекты по клиенту", () => {
+  it("группирует объекты по проекту и задаче", () => {
     expect(
-      targetRemote(config(), "u12345", "site1-ru-files", "monthly"),
-    ).toBe(":s3:b/u12345/site1-ru-files/monthly");
+      targetRemote(config(), "u12345", "site1-ru-files", "2026-11-01T03-00-00.tar.gz"),
+    ).toBe(":s3:b/u12345/site1-ru-files/2026-11-01T03-00-00.tar.gz");
   });
 });

@@ -44,20 +44,7 @@ export function SettingsPage() {
     );
   }
 
-  const globalSecrets = [
-    ...(data.s3_target
-      ? [
-          { name: data.s3_target.access_key_env, label: "Access key хранилища" },
-          { name: data.s3_target.secret_key_env, label: "Secret key хранилища" },
-        ]
-      : []),
-    ...(data.telegram
-      ? [{ name: data.telegram.token_env, label: "Токен Telegram" }]
-      : []),
-  ];
-
-  const isSet = (name: string) =>
-    Boolean(secretsQuery.data?.items.find((item) => item.name === name)?.set);
+  const secretItems = secretsQuery.data?.items ?? [];
 
   const saveSecrets = async () => {
     const entries = Object.entries(values).filter(([, value]) => value.trim());
@@ -166,10 +153,12 @@ export function SettingsPage() {
             Ротация по умолчанию
           </div>
           <dl className="mt-2">
-            <Row label="Ежедневно" value={`${data.keep_defaults.daily} копий`} />
-            <Row label="Еженедельно" value={`${data.keep_defaults.weekly} копий`} />
-            <Row label="Ежемесячно" value={`${data.keep_defaults.monthly} копий`} />
-            <Row label="Ежеквартально" value={`${data.keep_defaults.quarterly} копий`} />
+            <Row label="Последних" value={data.retention_defaults.last} />
+            <Row label="Часов" value={data.retention_defaults.hours} />
+            <Row label="Дней" value={data.retention_defaults.days} />
+            <Row label="Недель" value={data.retention_defaults.weeks} />
+            <Row label="Месяцев" value={data.retention_defaults.months} />
+            <Row label="Кварталов" value={data.retention_defaults.quarters} />
           </dl>
         </Card>
 
@@ -185,25 +174,29 @@ export function SettingsPage() {
               }
             />
             <Row label="Задач" value={data.counts.tasks} />
-            <Row label="Клиентов" value={data.counts.clients} />
+            <Row label="Проектов" value={data.counts.projects} />
           </dl>
         </Card>
       </div>
 
-      {globalSecrets.length ? (
+      {secretItems.length ? (
         <Card className="p-5">
           <div className="flex items-center gap-2">
             <KeyRound className="size-4 text-accent" />
             <div className="text-[10px] uppercase tracking-[0.16em] text-faint">
-              Секреты хранилища и уведомлений
+              Секреты: пароли баз, ключи S3 и уведомления
             </div>
           </div>
-          <div className="mt-4 grid gap-4 md:grid-cols-3">
-            {globalSecrets.map((item) => (
+          <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {secretItems.map((item) => (
               <Field
                 key={item.name}
-                label={item.label}
-                hint={`${item.name} · ${isSet(item.name) ? "задана" : "не задана"}`}
+                label={item.name}
+                hint={
+                  item.usedBy.length
+                    ? `${item.usedBy.join(", ")} · ${item.set ? "задана" : "не задана"}`
+                    : `не используется · ${item.set ? "задана" : "не задана"}`
+                }
               >
                 <Input
                   type="password"
@@ -212,7 +205,7 @@ export function SettingsPage() {
                   onChange={(event) =>
                     setValues({ ...values, [item.name]: event.target.value })
                   }
-                  placeholder={isSet(item.name) ? "•••••••• (задана)" : "не задана"}
+                  placeholder={item.set ? "•••••••• (задана)" : "не задана"}
                 />
               </Field>
             ))}

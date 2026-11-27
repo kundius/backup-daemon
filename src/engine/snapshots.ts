@@ -1,9 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { FREQS, type Freq } from "../../shared/schedule.ts";
+import {
+  FREQS,
+  keepByRetention,
+  parseStamp,
+  type Freq,
+  type Retention,
+} from "../../shared/schedule.ts";
 
 export const META_FILE = "meta.json";
+export const SNAPSHOT_DIR = "snapshots";
 
 export interface SnapshotMeta {
   createdAt?: string;
@@ -11,12 +18,13 @@ export interface SnapshotMeta {
   source?: string;
   database?: string;
   base?: string;
+  shipped?: string;
   [key: string]: unknown;
 }
 
 export interface Snapshot {
   path: string;
-  freq: Freq;
+  freq?: Freq;
   stamp: string;
   createdAt: Date;
   meta: SnapshotMeta;
@@ -32,28 +40,39 @@ export function readMeta(dir: string): SnapshotMeta | null {
   }
 }
 
+function readSnapshot(dir: string, name: string, freq?: Freq): Snapshot | null {
+  if (name.startsWith(".")) return null;
+  const snapPath = path.join(dir, name);
+  if (!fs.statSync(snapPath).isDirectory()) return null;
+  const meta = readMeta(snapPath);
+  const createdAt =
+    (meta?.createdAt ? new Date(meta.createdAt) : null) ?? parseStamp(name);
+  if (!createdAt || Number.isNaN(createdAt.getTime())) return null;
+  return { path: snapPath, freq, stamp: name, createdAt, meta: meta ?? {} };
+}
+
 export function listSnapshots(taskRoot: string, freq?: Freq): Snapshot[] {
   const found: Snapshot[] = [];
   if (!fs.existsSync(taskRoot)) return found;
-  for (const entry of fs.readdirSync(taskRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    if (!(FREQS as readonly string[]).includes(entry.name)) continue;
-    if (freq && entry.name !== freq) continue;
-    const freqDir = path.join(taskRoot, entry.name);
-    for (const snap of fs.readdirSync(freqDir, { withFileTypes: true })) {
-      if (!snap.isDirectory() || snap.name.startsWith(".")) continue;
-      const snapPath = path.join(freqDir, snap.name);
-      const meta = readMeta(snapPath);
-      if (!meta?.createdAt) continue;
-      found.push({
-        path: snapPath,
-        freq: entry.name as Freq,
-        stamp: snap.name,
-        createdAt: new Date(meta.createdAt),
-        meta,
-      });
+
+  const dirs: Array<{ dir: string; freq?: Freq }> = [];
+  for (const name of FREQS) {
+    if (freq && name !== freq) continue;
+    const dir = path.join(taskRoot, name);
+    if (fs.existsSync(dir)) dirs.push({ dir, freq: name });
+  }
+  if (!freq) {
+    const dir = path.join(taskRoot, SNAPSHOT_DIR);
+    if (fs.existsSync(dir)) dirs.push({ dir, freq: undefined });
+  }
+
+  for (const { dir, freq: legacyFreq } of dirs) {
+    for (const entry of fs.readdirSync(dir)) {
+      const snapshot = readSnapshot(dir, entry, legacyFreq);
+      if (snapshot) found.push(snapshot);
     }
   }
+
   return found.sort(
     (a, b) =>
       b.createdAt.getTime() - a.createdAt.getTime() ||
@@ -68,6 +87,10 @@ export function latestSnapshot(
   return (
     listSnapshots(taskRoot).find((snap) => snap.path !== excludePath) ?? null
   );
+}
+
+export function newestUnshipped(taskRoot: string): Snapshot | null {
+  return listSnapshots(taskRoot).find((snap) => !snap.meta.shipped) ?? null;
 }
 
 export function publish(
@@ -88,17 +111,45 @@ export function publish(
   fs.renameSync(partial, final);
 }
 
-export function prune(taskRoot: string, freq: Freq, keep: number): void {
-  for (const snap of listSnapshots(taskRoot, freq).slice(keep)) {
-    fs.rmSync(snap.path, { recursive: true, force: true });
+export function markShipped(snapshotPath: string, at = new Date()): void {
+  const meta = readMeta(snapshotPath) ?? {};
+  const record: SnapshotMeta = { ...meta, shipped: at.toISOString() };
+  fs.writeFileSync(
+    path.join(snapshotPath, META_FILE),
+    JSON.stringify(record, null, 2),
+    "utf8",
+  );
+}
+
+export interface PruneOptions {
+  now?: Date;
+  /** Не удалять снимок, даже если он не попал в retention. */
+  protect?: (snapshot: Snapshot) => boolean;
+}
+
+/** Удаляет снимки вне политики; самый новый не удаляется никогда. */
+export function prune(
+  taskRoot: string,
+  retention: Retention,
+  options: PruneOptions = {},
+): void {
+  const now = options.now ?? new Date();
+  const snapshots = listSnapshots(taskRoot);
+  if (!snapshots.length) return;
+  const keep = keepByRetention(snapshots, retention, now);
+  const newest = snapshots[0];
+  for (const snapshot of snapshots) {
+    if (snapshot === newest || keep.has(snapshot)) continue;
+    if (options.protect?.(snapshot)) continue;
+    fs.rmSync(snapshot.path, { recursive: true, force: true });
   }
 }
 
-export function cleanPartials(freqDir: string): void {
-  if (!fs.existsSync(freqDir)) return;
-  for (const entry of fs.readdirSync(freqDir)) {
+export function cleanPartials(dir: string): void {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir)) {
     if (entry.startsWith(".") && entry.endsWith(".partial")) {
-      fs.rmSync(path.join(freqDir, entry), { recursive: true, force: true });
+      fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
     }
   }
 }

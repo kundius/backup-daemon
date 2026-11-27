@@ -5,11 +5,11 @@ import { csrfToken } from "../src/api/security.ts";
 import { createApi } from "../src/api/routes.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { KeyError, createKey, listKeys } from "../src/engine/keys.ts";
-import { checkClient } from "../src/engine/check.ts";
+import { checkSource } from "../src/engine/check.ts";
 import { Scheduler } from "../src/engine/scheduler.ts";
 import { State } from "../src/engine/state.ts";
 import { initLog, log } from "../src/log.ts";
-import { makeFixture, TASKS, type Fixture } from "./support.ts";
+import { makeFixture, PROJECTS, type Fixture } from "./support.ts";
 
 const holder = vi.hoisted(() => ({ store: null as unknown }));
 
@@ -39,7 +39,7 @@ vi.mock("../src/engine/keys.ts", async (importOriginal) => {
 
 vi.mock("../src/engine/check.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/engine/check.ts")>();
-  return { ...actual, checkClient: vi.fn(async () => [{ label: "SSH", ok: true, detail: "ок" }]) };
+  return { ...actual, checkSource: vi.fn(async () => [{ label: "SSH", ok: true, detail: "ок" }]) };
 });
 
 const { SecretsStore } = await import("../src/config/secrets.ts");
@@ -62,7 +62,7 @@ let store: ConfigStore;
 let scheduler: Scheduler;
 
 function setup(): ReturnType<typeof createApi> {
-  fixture = makeFixture({ tasks: TASKS });
+  fixture = makeFixture({ projects: PROJECTS });
   const secretsStore = new SecretsStore(
     path.join(fixture.root, ".env"),
     fixture.stateDir,
@@ -140,7 +140,7 @@ describe("защита API", () => {
 
   it("GET-запросы не требуют CSRF-токена", async () => {
     const app = setup();
-    const res = await app.request("/api/frequencies", { headers: HOST });
+    const res = await app.request("/api/cadences", { headers: HOST });
     expect(res.status).toBe(200);
   });
 });
@@ -158,12 +158,12 @@ describe("чтение", () => {
     expect(body.counts.total).toBe(body.jobs.length);
     expect(body.configError).toBeNull();
     expect(body.daemon).toMatchObject({ version: "test", port: 8787 });
-    expect(body.clients).toEqual(["site1"]);
+    expect(body.projects).toEqual(["site1"]);
   });
 
   it("status без загруженного конфига отдаёт пустые списки", async () => {
     setup();
-    fixture.write("clients", "clients: [сломано");
+    fixture.write("projects", "projects: [сломано");
     store = new ConfigStore(fixture.configDir);
     const broken = createApi({ store, scheduler, port: 8787, version: "test" });
     const body = await json(await call(broken, "GET", "/api/status"));
@@ -171,31 +171,32 @@ describe("чтение", () => {
     expect(body.revisions).toBeNull();
   });
 
-  it("tasks и clients отдают конфиг и ревизии", async () => {
+  it("projects отдаёт проекты, источники и задачи", async () => {
     const app = setup();
-    const tasks = await json(await call(app, "GET", "/api/tasks"));
-    expect(tasks.tasks[0].name).toBe("site1-files");
-    expect(tasks.revisions.tasks).toBeDefined();
-
-    const clients = await json(await call(app, "GET", "/api/clients"));
-    expect(Object.keys(clients.clients)).toEqual(["site1"]);
-    expect(clients.tasks[0]).toMatchObject({ name: "site1-files", client: "site1" });
+    const body = await json(await call(app, "GET", "/api/projects"));
+    expect(body.projects[0].name).toBe("site1");
+    expect(body.projects[0].sources.vps).toMatchObject({ type: "ssh" });
+    expect(body.projects[0].tasks[0]).toMatchObject({ name: "files", project: "site1" });
+    expect(body.revisions.projects).toBeDefined();
   });
 
-  it("задача по имени и её снимки", async () => {
+  it("задача по проекту и имени и её снимки", async () => {
     const app = setup();
-    const found = await json(await call(app, "GET", "/api/tasks/site1-files"));
-    expect(found.task.name).toBe("site1-files");
+    const found = await json(
+      await call(app, "GET", "/api/projects/site1/tasks/files"),
+    );
+    expect(found.task.name).toBe("files");
+    expect(found.task.project).toBe("site1");
     expect(found.snapshots).toEqual([]);
 
-    const missing = await call(app, "GET", "/api/tasks/нет");
+    const missing = await call(app, "GET", "/api/projects/site1/tasks/нет");
     expect(missing.status).toBe(404);
   });
 
   it("settings отдаёт пути и счётчики без секретов", async () => {
     const app = setup();
     const body = await json(await call(app, "GET", "/api/settings"));
-    expect(body.counts).toEqual({ tasks: 1, clients: 1 });
+    expect(body.counts).toEqual({ tasks: 1, projects: 1 });
     expect(body.s3_target.bucket).toBe("my-backups");
     expect(body.paths.localRoot).toBe(fixture.localRoot);
     expect(JSON.stringify(body)).not.toMatch(/secret_value/);
@@ -232,14 +233,10 @@ describe("чтение", () => {
     expect((await call(app, "GET", "/api/docs/NOPE")).status).toBe(404);
   });
 
-  it("frequencies и keys", async () => {
+  it("cadences и keys", async () => {
     const app = setup();
-    expect((await json(await call(app, "GET", "/api/frequencies"))).frequencies).toEqual([
-      "daily",
-      "weekly",
-      "monthly",
-      "quarterly",
-    ]);
+    expect((await json(await call(app, "GET", "/api/cadences"))).intervals).toContain("1d");
+    expect((await json(await call(app, "GET", "/api/cadences"))).intervals).toContain("1q");
     const keys = await json(await call(app, "GET", "/api/keys"));
     expect(keys).toMatchObject({ sshKeygen: true, keys: [], other: [] });
     expect(listKeys).toHaveBeenCalledTimes(2);
@@ -249,25 +246,27 @@ describe("чтение", () => {
 describe("действия", () => {
   it("reload сообщает об ошибке конфига после её появления", async () => {
     const app = setup();
-    fixture.write("tasks", "tasks: [сломано");
+    fixture.write("projects", "projects: [сломано");
     const res = await json(await call(app, "POST", "/api/reload"));
     expect(res.ok).toBe(false);
-    expect(res.error.message).toMatch(/tasks\.yaml/);
+    expect(res.error.message).toMatch(/projects\.yaml/);
   });
 
   it("run ставит в очередь задачи по ключам", async () => {
     const app = setup();
-    const trigger = vi.spyOn(scheduler, "trigger").mockReturnValue(["site1-files/local/daily"]);
-    const res = await call(app, "POST", "/api/run", { keys: ["site1-files/local/daily"] });
-    expect(await json(res)).toEqual({ queued: ["site1-files/local/daily"] });
-    expect(trigger).toHaveBeenCalledWith(["site1-files/local/daily"]);
+    const trigger = vi.spyOn(scheduler, "trigger").mockReturnValue(["site1/files/local"]);
+    const res = await call(app, "POST", "/api/run", { keys: ["site1/files/local"] });
+    expect(await json(res)).toEqual({ queued: ["site1/files/local"] });
+    expect(trigger).toHaveBeenCalledWith(["site1/files/local"]);
   });
 
   it("run по фильтрам выбирает задачи", async () => {
     const app = setup();
     vi.spyOn(scheduler, "trigger").mockImplementation((keys) => keys);
-    const ok = await json(await call(app, "POST", "/api/run", { task: "site1-files", side: "local" }));
-    expect(ok.queued).toEqual(["site1-files/local/daily"]);
+    const ok = await json(
+      await call(app, "POST", "/api/run", { project: "site1", task: "files", side: "local" }),
+    );
+    expect(ok.queued).toEqual(["site1/files/local"]);
 
     const none = await call(app, "POST", "/api/run", { task: "нет" });
     expect(none.status).toBe(404);
@@ -277,8 +276,8 @@ describe("действия", () => {
     const app = setup();
     const bad = await json(
       await call(app, "POST", "/api/validate", {
-        file: "clients",
-        data: { clients: { "site 1": { type: "ssh" } } },
+        file: "projects",
+        data: { projects: { "site 1": { sources: {}, tasks: [] } } },
       })
     );
     expect(bad.issues.length).toBeGreaterThan(0);
@@ -287,80 +286,103 @@ describe("действия", () => {
     expect(wrong.status).toBe(400);
   });
 
-  it("клиент проверяется через checkClient", async () => {
+  it("источник проверяется через checkSource", async () => {
     const app = setup();
-    const body = await json(await call(app, "POST", "/api/clients/site1/check"));
+    const body = await json(
+      await call(app, "POST", "/api/projects/site1/sources/vps/check"),
+    );
     expect(body.items).toEqual([{ label: "SSH", ok: true, detail: "ок" }]);
-    expect(checkClient).toHaveBeenCalledWith(expect.anything(), "site1");
+    expect(checkSource).toHaveBeenCalledWith(expect.anything(), "site1", "vps");
   });
 });
 
 describe("конфиги: сохранение", () => {
-  it("сохраняет задачи и возвращает новые ревизии", async () => {
+  function projectsDocFrom(
+    projects: Array<{ tasks: Array<Record<string, unknown>>; sources: unknown }>,
+  ) {
+    const result: Record<string, unknown> = {};
+    for (const project of projects) {
+      result[String(project.tasks[0]?.project ?? "")] = {
+        sources: project.sources,
+        tasks: project.tasks,
+      };
+    }
+    return result;
+  }
+
+  it("сохраняет проекты и возвращает новые ревизии", async () => {
     const app = setup();
-    const current = await json(await call(app, "GET", "/api/tasks"));
-    const tasks = current.tasks.map((task: Record<string, unknown>) => ({
+    const current = await json(await call(app, "GET", "/api/projects"));
+    const projects = projectsDocFrom(current.projects);
+    const site1 = projects.site1 as {
+      sources: unknown;
+      tasks: Array<Record<string, unknown>>;
+    };
+    site1.tasks = site1.tasks.map((task) => ({
       ...task,
-      local: { daily: { at: "04:15" } },
+      local: { ...(task.local as Record<string, unknown>), at: "04:15" },
     }));
-    const res = await call(app, "PUT", "/api/tasks", {
-      tasks,
-      revision: current.revisions.tasks,
+    const res = await call(app, "PUT", "/api/projects", {
+      projects,
+      revision: current.revisions.projects,
     });
     expect(res.status).toBe(200);
     const body = await json(res);
     expect(body.ok).toBe(true);
     expect(body.secretsRevision).toBeDefined();
-    const after = await json(await call(app, "GET", "/api/tasks/site1-files"));
-    expect(after.task.local.daily.at).toBe("04:15");
+    const after = await json(
+      await call(app, "GET", "/api/projects/site1/tasks/files"),
+    );
+    expect(after.task.local.at).toBe("04:15");
   });
 
-  it("возвращает 400 без tasks или revision", async () => {
+  it("возвращает 400 без projects или revision", async () => {
     const app = setup();
-    expect((await call(app, "PUT", "/api/tasks", { tasks: [] })).status).toBe(400);
+    expect((await call(app, "PUT", "/api/projects", { projects: {} })).status).toBe(400);
   });
 
   it("возвращает 409 при устаревшей ревизии", async () => {
     const app = setup();
-    const res = await call(app, "PUT", "/api/tasks", { tasks: [], revision: "старая" });
+    const res = await call(app, "PUT", "/api/projects", {
+      projects: {},
+      revision: "старая",
+    });
     expect(res.status).toBe(409);
     expect(await json(res)).toMatchObject({ conflict: true });
   });
 
   it("возвращает 422 с ошибками валидации", async () => {
     const app = setup();
-    const current = await json(await call(app, "GET", "/api/tasks"));
-    const res = await call(app, "PUT", "/api/tasks", {
-      tasks: [{ name: "", type: "files", client: "site1" }],
-      revision: current.revisions.tasks,
+    const current = await json(await call(app, "GET", "/api/projects"));
+    const projects = projectsDocFrom(current.projects);
+    const site1 = projects.site1 as {
+      sources: unknown;
+      tasks: Array<Record<string, unknown>>;
+    };
+    site1.tasks = [{ name: "", type: "files", source: "vps" }];
+    const res = await call(app, "PUT", "/api/projects", {
+      projects,
+      revision: current.revisions.projects,
     });
     expect(res.status).toBe(422);
     expect((await json(res)).issues.length).toBeGreaterThan(0);
   });
 
-  it("сохраняет клиентов", async () => {
+  it("возвращает 400, если projects не объект", async () => {
     const app = setup();
-    const current = await json(await call(app, "GET", "/api/clients"));
-    const res = await call(app, "PUT", "/api/clients", {
-      clients: current.clients,
-      revision: current.revisions.clients,
+    const res = await call(app, "PUT", "/api/projects", {
+      projects: null,
+      revision: "x",
     });
-    expect(res.status).toBe(200);
-    expect((await json(res)).ok).toBe(true);
-  });
-
-  it("возвращает 400, если clients не объект", async () => {
-    const app = setup();
-    const res = await call(app, "PUT", "/api/clients", { clients: null, revision: "x" });
     expect(res.status).toBe(400);
   });
 
   it("возвращает 400, если secrets не объект", async () => {
     const app = setup();
-    const current = await json(await call(app, "GET", "/api/clients"));
-    const res = await call(app, "PUT", "/api/clients", {
-      clients: current.clients,
-      revision: current.revisions.clients,
+    const current = await json(await call(app, "GET", "/api/projects"));
+    const res = await call(app, "PUT", "/api/projects", {
+      projects: projectsDocFrom(current.projects),
+      revision: current.revisions.projects,
       secrets: [1],
     });
     expect(res.status).toBe(400);
@@ -368,10 +390,10 @@ describe("конфиги: сохранение", () => {
 
   it("секреты записываются вместе с конфигом", async () => {
     const app = setup();
-    const current = await json(await call(app, "GET", "/api/clients"));
-    const res = await call(app, "PUT", "/api/clients", {
-      clients: current.clients,
-      revision: current.revisions.clients,
+    const current = await json(await call(app, "GET", "/api/projects"));
+    const res = await call(app, "PUT", "/api/projects", {
+      projects: projectsDocFrom(current.projects),
+      revision: current.revisions.projects,
       secrets: { TARGET_KEY: "AKIA", EMPTY: "" },
     });
     expect(res.status).toBe(200);
@@ -381,10 +403,10 @@ describe("конфиги: сохранение", () => {
 
   it("секреты, изменённые на диске, дают 409", async () => {
     const app = setup();
-    const current = await json(await call(app, "GET", "/api/clients"));
-    const res = await call(app, "PUT", "/api/clients", {
-      clients: current.clients,
-      revision: current.revisions.clients,
+    const current = await json(await call(app, "GET", "/api/projects"));
+    const res = await call(app, "PUT", "/api/projects", {
+      projects: projectsDocFrom(current.projects),
+      revision: current.revisions.projects,
       secrets: { TARGET_KEY: "AKIA" },
       secretsRevision: "устарела",
     });
@@ -394,13 +416,13 @@ describe("конфиги: сохранение", () => {
 
   it("ошибка записи секрета откатывает изменения и даёт 422", async () => {
     const app = setup();
-    const current = await json(await call(app, "GET", "/api/clients"));
+    const current = await json(await call(app, "GET", "/api/projects"));
     vi.spyOn(secretsOf(), "setMany").mockImplementation(() => {
       throw new Error("нельзя записать");
     });
-    const res = await call(app, "PUT", "/api/clients", {
-      clients: current.clients,
-      revision: current.revisions.clients,
+    const res = await call(app, "PUT", "/api/projects", {
+      projects: projectsDocFrom(current.projects),
+      revision: current.revisions.projects,
       secrets: { TARGET_KEY: "AKIA" },
     });
     expect(res.status).toBe(422);
@@ -409,15 +431,18 @@ describe("конфиги: сохранение", () => {
 
   it("конфиг, которого нет в памяти, даёт 503", async () => {
     const app = setup();
-    fixture.write("clients", "clients: [сломано");
+    fixture.write("projects", "projects: [сломано");
     store = new ConfigStore(fixture.configDir);
     const broken = createApi({ store, scheduler, port: 8787, version: "test" });
-    expect((await call(broken, "GET", "/api/tasks")).status).toBe(503);
-    expect((await call(broken, "GET", "/api/clients")).status).toBe(503);
+    expect((await call(broken, "GET", "/api/projects")).status).toBe(503);
     expect((await call(broken, "GET", "/api/settings")).status).toBe(503);
-    expect((await call(broken, "GET", "/api/tasks/x")).status).toBe(503);
-    expect((await call(broken, "POST", "/api/clients/x/check")).status).toBe(503);
-    expect((await call(app, "GET", "/api/tasks")).status).toBe(200);
+    expect(
+      (await call(broken, "GET", "/api/projects/site1/tasks/files")).status,
+    ).toBe(503);
+    expect(
+      (await call(broken, "POST", "/api/projects/site1/sources/vps/check")).status,
+    ).toBe(503);
+    expect((await call(app, "GET", "/api/projects")).status).toBe(200);
   });
 });
 

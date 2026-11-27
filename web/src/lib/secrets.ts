@@ -10,18 +10,19 @@ function upperName(value: string): string {
   );
 }
 
-/** Имя переменной для пароля MySQL, например site1-db → SITE1_DB_PWD. */
-export function taskPasswordName(taskName: string): string {
-  return `${upperName(taskName)}_PWD`;
+/** Имя переменной для пароля базы, например site1 + db → SITE1_DB_PWD. */
+export function taskPasswordName(project: string, task: string): string {
+  return `${upperName(`${project}_${task}`)}_PWD`;
 }
 
-/** Имя переменной для ключей S3-задачи, например site1-ru-s3 → SITE1_RU_S3_KEY. */
-export function taskS3SecretName(
-  taskName: string,
+/** Имя переменной для ключей S3-источника, например site1 + s3 → SITE1_S3_KEY. */
+export function sourceS3SecretName(
+  project: string,
+  source: string,
   kind: "key" | "secret",
 ): string {
   const suffix = kind === "key" ? "KEY" : "SECRET";
-  return `${upperName(taskName)}_${suffix}`;
+  return `${upperName(`${project}_${source}`)}_${suffix}`;
 }
 
 export function secretIsSet(

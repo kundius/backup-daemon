@@ -35,7 +35,7 @@ const NAV = [
   {
     label: "Управление",
     items: [
-      { to: "/clients", title: "Клиенты", icon: Server },
+      { to: "/projects", title: "Проекты", icon: Server },
       { to: "/logs", title: "Логи", icon: ScrollText },
     ],
   },

@@ -18,22 +18,24 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  FREQ_LABEL,
   SIDE_LABEL,
   TYPE_LABEL,
+  everyLabel,
   formatDate,
   formatNextRun,
   formatRelative,
+  formatRetention,
   nextRun,
+  retentionSpan,
 } from "@/lib/format";
 import { useLogs, useRun, useStatus, useTask } from "@/lib/queries";
 
 export function TaskDetailPage() {
-  const { name = "" } = useParams();
-  const task = useTask(name);
+  const { project = "", name = "" } = useParams();
+  const task = useTask(project, name);
   const status = useStatus();
   const run = useRun();
-  const logs = useLogs({ task: name, lines: 400 });
+  const logs = useLogs({ task: `${project}/${name}`, lines: 400 });
 
   if (task.isLoading || status.isLoading) {
     return (
@@ -60,7 +62,9 @@ export function TaskDetailPage() {
   }
 
   const item = task.data.task;
-  const jobs = (status.data?.jobs ?? []).filter((job) => job.task === item.name);
+  const jobs = (status.data?.jobs ?? []).filter(
+    (job) => job.project === item.project && job.task === item.name,
+  );
 
   return (
     <div className="space-y-5">
@@ -69,7 +73,7 @@ export function TaskDetailPage() {
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
             <Badge variant="outline">{TYPE_LABEL[item.type]}</Badge>
-            <span>клиент {item.client}</span>
+            <span>источник {item.source}</span>
             {!item.enabled ? <Badge variant="danger">отключена</Badge> : null}
           </span>
         }
@@ -77,13 +81,13 @@ export function TaskDetailPage() {
           <>
             <Button
               variant="secondary"
-              onClick={() => run.mutate({ task: item.name })}
+              onClick={() => run.mutate({ project: item.project, task: item.name })}
               disabled={run.isPending}
             >
               <Play /> Запустить всё
             </Button>
             <Button asChild variant="ghost">
-              <Link to={`/tasks/${encodeURIComponent(item.name)}/edit`}>
+              <Link to={`/tasks/${encodeURIComponent(item.project)}/${encodeURIComponent(item.name)}/edit`}>
                 <Pencil /> Изменить
               </Link>
             </Button>
@@ -115,7 +119,7 @@ export function TaskDetailPage() {
                     <div>
                       <div className="flex items-center gap-2 text-sm font-medium">
                         {SIDE_LABEL[job.side]}
-                        <Badge variant="outline">{FREQ_LABEL[job.freq]}</Badge>
+                        <Badge variant="outline">{everyLabel(job.every)}</Badge>
                       </div>
                       <div className="mt-1 text-xs text-faint">{job.at}</div>
                     </div>
@@ -138,14 +142,16 @@ export function TaskDetailPage() {
                     </div>
                     <div className="flex justify-between gap-3">
                       <span className="text-faint">Следующий запуск</span>
-                      <span>{formatNextRun(nextRun(job.freq, job.at))}</span>
+                      <span>{formatNextRun(nextRun(job.every, job.at))}</span>
                     </div>
-                    {job.keep ? (
-                      <div className="flex justify-between gap-3">
-                        <span className="text-faint">Хранить копий</span>
-                        <span>{job.keep}</span>
-                      </div>
-                    ) : null}
+                    <div className="flex justify-between gap-3">
+                      <span className="text-faint">Хранить</span>
+                      <span>{formatRetention(job.retention)}</span>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <span className="text-faint">Охват</span>
+                      <span>≈ {retentionSpan(job.retention)}</span>
+                    </div>
                     {job.lastError ? (
                       <div className="mt-2 rounded-lg border border-danger/20 bg-danger/8 px-2 py-1.5 text-danger">
                         {job.lastError}
@@ -161,8 +167,12 @@ export function TaskDetailPage() {
             <div className="text-[10px] uppercase tracking-[0.16em] text-faint">Параметры</div>
             <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
               <div className="flex justify-between gap-3 sm:block">
-                <dt className="text-xs text-faint">Клиент</dt>
-                <dd>{item.client}</dd>
+                <dt className="text-xs text-faint">Проект</dt>
+                <dd>{item.project}</dd>
+              </div>
+              <div className="flex justify-between gap-3 sm:block">
+                <dt className="text-xs text-faint">Источник</dt>
+                <dd>{item.source}</dd>
               </div>
               {item.path ? (
                 <div className="flex justify-between gap-3 sm:block">
@@ -209,12 +219,14 @@ export function TaskDetailPage() {
               </TableHeader>
               <TableBody>
                 {task.data.snapshots.map((snapshot) => (
-                  <TableRow key={`${snapshot.freq}-${snapshot.stamp}`}>
+                  <TableRow key={snapshot.stamp}>
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <Badge variant="outline">{SIDE_LABEL.local}</Badge>
                         <span className="font-mono text-xs">{snapshot.stamp}</span>
-                        <span className="text-xs text-faint">{snapshot.freq}</span>
+                        {snapshot.shipped ? (
+                          <Badge variant="outline">в S3</Badge>
+                        ) : null}
                       </div>
                     </TableCell>
                     <TableCell className="text-xs text-muted">

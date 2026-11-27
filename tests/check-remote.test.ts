@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadContext, type LoadedConfig } from "../src/config/load.ts";
-import { checkAll, checkClient, checkEnv, checkTarget } from "../src/engine/check.ts";
+import { checkAll, checkSource, checkEnv, checkTarget } from "../src/engine/check.ts";
 import { runAsync, JobError } from "../src/engine/transport.ts";
 import { makeFixture, type Fixture } from "./support.ts";
 
@@ -17,38 +17,42 @@ vi.mock("../src/engine/transport.ts", async (importOriginal) => {
   return { ...actual, runAsync: vi.fn() };
 });
 
-const CLIENTS = `
-clients:
+const PROJECTS = `
+projects:
   site1:
-    type: ssh
-    host: site1.example.com
-    user: u1
-    ssh_key: ~/.ssh/key
+    sources:
+      vps:
+        type: ssh
+        host: site1.example.com
+        user: u1
+        ssh_key: ~/.ssh/key
+    tasks:
+      - name: shop-db
+        type: mysql
+        source: vps
+        mysql: {user: root, database: shop, password_env: DB_PASS}
+        local: {daily: {}}
   cloud:
-    type: s3
-    endpoint: https://s3.cloud.example
-`;
-
-const TASKS = `
-tasks:
-  - name: shop-db
-    type: mysql
-    client: site1
-    mysql: {user: root, database: shop, password_env: DB_PASS}
-    local: {daily: {}}
-  - name: cloud-files
-    type: s3
-    client: cloud
-    source: {bucket: cloud-bucket, access_key_env: CLOUD_KEY, secret_key_env: CLOUD_SECRET}
-    local: {daily: {}}
-    s3: {daily: {}}
+    sources:
+      s3:
+        type: s3
+        endpoint: https://s3.cloud.example
+        bucket: cloud-bucket
+        access_key_env: CLOUD_KEY
+        secret_key_env: CLOUD_SECRET
+    tasks:
+      - name: files
+        type: s3
+        source: s3
+        local: {daily: {}}
+        s3: {daily: {}}
 `;
 
 const SETTINGS_TARGET = `
 local_target:
   root: TARGET_LOCAL_ROOT
 state_dir: __STATE__
-keep_defaults: {daily: 7, weekly: 4, monthly: 12}
+retention_defaults: {last: 0, hours: 0, days: 7, weeks: 4, months: 12, quarters: 8}
 s3_target:
   endpoint_env: TARGET_ENDPOINT
   bucket_env: TARGET_BUCKET
@@ -67,7 +71,7 @@ let config: LoadedConfig;
 
 beforeEach(() => {
   env.present = new Set(["TARGET_KEY", "TARGET_LOCAL_ROOT"]);
-  fixture = makeFixture({ settings: SETTINGS_TARGET, clients: CLIENTS, tasks: TASKS });
+  fixture = makeFixture({ settings: SETTINGS_TARGET, projects: PROJECTS });
   config = loadContext(fixture.configDir);
   runMock.mockReset();
   runMock.mockResolvedValue(OK);
@@ -124,34 +128,34 @@ describe("checkTarget", () => {
   });
 });
 
-describe("checkClient: S3", () => {
-  it("доступ к bucket клиента", async () => {
-    const items = await checkClient(config, "cloud");
+describe("checkSource: S3", () => {
+  it("доступ к bucket источника", async () => {
+    const items = await checkSource(config, "cloud", "s3");
     expect(items).toEqual([
-      { label: "cloud-files: S3", ok: true, detail: "доступ к bucket cloud-bucket есть" },
+      { label: "cloud/s3: S3", ok: true, detail: "доступ к bucket cloud-bucket есть" },
     ]);
     expect(runMock.mock.calls[0][0].slice(0, 2)).toEqual(["rclone", "lsf"]);
   });
 
   it("недоступный bucket — ошибка", async () => {
     runMock.mockRejectedValueOnce(new JobError("нет ключа"));
-    const items = await checkClient(config, "cloud");
+    const items = await checkSource(config, "cloud", "s3");
     expect(items[0]).toMatchObject({ ok: false, detail: "нет ключа" });
   });
 });
 
-describe("checkClient: SSH и MySQL", () => {
-  it("неизвестный клиент — один отрицательный пункт", async () => {
-    await expect(checkClient(config, "нет")).resolves.toEqual([
-      { label: "нет", ok: false, detail: "клиент не найден в clients.yaml" },
+describe("checkSource: SSH и MySQL", () => {
+  it("неизвестный источник — один отрицательный пункт", async () => {
+    await expect(checkSource(config, "site1", "нет")).resolves.toEqual([
+      { label: "site1/нет", ok: false, detail: "источник не найден в projects.yaml" },
     ]);
   });
 
   it("ошибка SSH прерывает проверку", async () => {
     runMock.mockRejectedValueOnce(new JobError("Permission denied"));
-    const items = await checkClient(config, "site1");
+    const items = await checkSource(config, "site1", "vps");
     expect(items).toEqual([
-      { label: "site1: SSH", ok: false, detail: "Permission denied" },
+      { label: "site1/vps: SSH", ok: false, detail: "Permission denied" },
     ]);
     expect(runMock).toHaveBeenCalledTimes(1);
   });
@@ -161,9 +165,9 @@ describe("checkClient: SSH и MySQL", () => {
       .mockResolvedValueOnce(OK)
       .mockRejectedValueOnce(new JobError("таймаут"));
     runMock.mockResolvedValueOnce(OK);
-    const items = await checkClient(config, "site1");
-    expect(items.find((item) => item.label === "site1: инструменты")).toEqual({
-      label: "site1: инструменты",
+    const items = await checkSource(config, "site1", "vps");
+    expect(items.find((item) => item.label === "site1/vps: инструменты")).toEqual({
+      label: "site1/vps: инструменты",
       ok: false,
       detail: "таймаут",
     });
@@ -174,7 +178,7 @@ describe("checkClient: SSH и MySQL", () => {
       .mockResolvedValueOnce(OK)
       .mockResolvedValueOnce({ stdout: Buffer.from(""), stderr: Buffer.alloc(0) })
       .mockResolvedValueOnce({ stdout: Buffer.from("1\n"), stderr: Buffer.alloc(0) });
-    const items = await checkClient(config, "site1");
+    const items = await checkSource(config, "site1", "vps");
     expect(items.find((item) => item.label === "shop-db: MySQL")).toEqual({
       label: "shop-db: MySQL",
       ok: true,
@@ -189,7 +193,7 @@ describe("checkClient: SSH и MySQL", () => {
       .mockResolvedValueOnce(OK)
       .mockResolvedValueOnce({ stdout: Buffer.from(""), stderr: Buffer.alloc(0) })
       .mockResolvedValueOnce({ stdout: Buffer.from("0"), stderr: Buffer.alloc(0) });
-    const wrong = await checkClient(config, "site1");
+    const wrong = await checkSource(config, "site1", "vps");
     expect(wrong.find((item) => item.label === "shop-db: MySQL")).toMatchObject({
       ok: false,
       detail: "неожиданный ответ сервера",
@@ -199,7 +203,7 @@ describe("checkClient: SSH и MySQL", () => {
       .mockResolvedValueOnce(OK)
       .mockResolvedValueOnce({ stdout: Buffer.from(""), stderr: Buffer.alloc(0) })
       .mockRejectedValueOnce(new JobError("Access denied"));
-    const failed = await checkClient(config, "site1");
+    const failed = await checkSource(config, "site1", "vps");
     expect(failed.find((item) => item.label === "shop-db: MySQL")).toMatchObject({
       ok: false,
       detail: "Access denied",
@@ -211,6 +215,6 @@ describe("checkAll", () => {
   it("собирает переменные, клиентов и цель S3", async () => {
     const items = await checkAll(config);
     const labels = items.map((item) => item.label);
-    expect(labels).toEqual(expect.arrayContaining(["TARGET_KEY", "site1: SSH", "cloud-files: S3", "s3_target"]));
+    expect(labels).toEqual(expect.arrayContaining(["TARGET_KEY", "site1/vps: SSH", "cloud/s3: S3", "s3_target"]));
   });
 });

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SshClient } from "../shared/schemas.ts";
+import type { SshSource } from "../shared/schemas.ts";
 import {
   JobError,
   Throttle,
@@ -17,7 +17,7 @@ import {
   which,
 } from "../src/engine/transport.ts";
 
-const client: SshClient = {
+const client: SshSource = {
   type: "ssh",
   host: "site1.example.com",
   port: 2222,
@@ -55,7 +55,7 @@ describe("ssh-аргументы", () => {
   });
 
   it("порт по умолчанию 22", () => {
-    const noPort = { ...client, port: undefined } as unknown as SshClient;
+    const noPort = { ...client, port: undefined } as unknown as SshSource;
     expect(sshOptions(noPort).slice(0, 2)).toEqual(["-p", "22"]);
   });
 

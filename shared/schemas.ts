@@ -1,5 +1,15 @@
 import { z } from "zod";
-import { DEFAULT_AT, FREQS, ScheduleError, parseAt, type Freq } from "./schedule.ts";
+import {
+  DEFAULT_RETENTION,
+  FREQS,
+  LEGACY_AT,
+  LEGACY_EVERY,
+  ScheduleError,
+  parseCadence,
+  parseEvery,
+  type Freq,
+  type Retention,
+} from "./schedule.ts";
 
 z.config({
   customError: (issue) => {
@@ -37,7 +47,7 @@ export interface S3Target {
   secret_key_env: string;
 }
 
-export interface SshClient {
+export interface SshSource {
   type: "ssh";
   host: string;
   port: number;
@@ -45,22 +55,25 @@ export interface SshClient {
   ssh_key: string;
 }
 
-export interface S3Client {
+export interface S3Source {
   type: "s3";
   endpoint: string;
   region?: string;
   provider?: string;
-}
-
-export interface S3Source {
   bucket: string;
   access_key_env: string;
   secret_key_env: string;
 }
 
-export type S3Connection = Omit<S3Client, "type"> & Omit<S3Source, "bucket">;
+export type S3Connection = Omit<S3Source, "type" | "bucket">;
 
-export type Client = SshClient | S3Client;
+export type Source = SshSource | S3Source;
+
+export interface Project {
+  name: string;
+  sources: Record<string, Source>;
+  tasks: Task[];
+}
 
 export interface MysqlConfig {
   host: string;
@@ -73,22 +86,28 @@ export interface MysqlConfig {
 export type PostgresConfig = MysqlConfig;
 
 export interface SideValue {
+  every: string;
   at?: string;
-  keep?: number;
+  retention: Retention;
 }
 
 export interface Task {
+  project: string;
   name: string;
   type: "files" | "mysql" | "postgres" | "s3";
-  client: string;
+  source: string;
   enabled: boolean;
   path?: string;
   exclude: string[];
   mysql?: MysqlConfig;
   postgres?: PostgresConfig;
-  source?: S3Source;
-  local: Partial<Record<Freq, SideValue>>;
-  s3: Partial<Record<Freq, SideValue>>;
+  local: SideValue | null;
+  s3: SideValue | null;
+}
+
+/** Полный идентификатор задачи: `проект/задача`. */
+export function taskId(task: Pick<Task, "project" | "name">): string {
+  return `${task.project}/${task.name}`;
 }
 
 export interface WebConfig {
@@ -111,7 +130,7 @@ export interface Settings {
   retry_minutes: number;
   max_attempts: number;
   stale_grace_hours: number;
-  keep_defaults: Record<Freq, number>;
+  retention_defaults: Retention;
   s3_target?: S3Target;
   telegram?: { token_env: string; chat_id: string };
   web: WebConfig;
@@ -128,7 +147,7 @@ export const s3TargetSchema = z
   })
   .strict();
 
-const sshClientSchema = z
+const sshSourceSchema = z
   .object({
     type: z.literal("ssh"),
     host: z.string().min(1),
@@ -138,27 +157,44 @@ const sshClientSchema = z
   })
   .strict();
 
-const s3ClientSchema = z
+const s3SourceSchema = z
   .object({
     type: z.literal("s3"),
     endpoint: z.string().min(1),
     region: z.string().optional(),
     provider: z.string().optional(),
-  })
-  .strict();
-
-const s3SourceSchema = z
-  .object({
     bucket: z.string().min(1),
     access_key_env: z.string().min(1),
     secret_key_env: z.string().min(1),
   })
   .strict();
 
-export const clientSchema = z.discriminatedUnion("type", [
-  sshClientSchema,
-  s3ClientSchema,
+export const sourceSchema = z.discriminatedUnion("type", [
+  sshSourceSchema,
+  s3SourceSchema,
 ]);
+
+const retentionSchema = z
+  .object({
+    last: z.number().int().min(0).optional(),
+    hours: z.number().int().min(0).optional(),
+    days: z.number().int().min(0).optional(),
+    weeks: z.number().int().min(0).optional(),
+    months: z.number().int().min(0).optional(),
+    quarters: z.number().int().min(0).optional(),
+  })
+  .strict();
+
+const sideRetentionSchema = z
+  .object({
+    last: z.number().int().min(0).default(0),
+    hours: z.number().int().min(0).default(0),
+    days: z.number().int().min(0).default(0),
+    weeks: z.number().int().min(0).default(0),
+    months: z.number().int().min(0).default(0),
+    quarters: z.number().int().min(0).default(0),
+  })
+  .strict();
 
 const keepDefaultsSchema = z
   .object({
@@ -169,6 +205,19 @@ const keepDefaultsSchema = z
   })
   .strict()
   .default({ daily: 7, weekly: 4, monthly: 12, quarterly: 8 });
+
+function legacyRetention(
+  keep: z.infer<typeof keepDefaultsSchema>,
+): Retention {
+  return {
+    last: 0,
+    hours: 0,
+    days: keep.daily,
+    weeks: keep.weekly,
+    months: keep.monthly,
+    quarters: keep.quarterly,
+  };
+}
 
 export const settingsSchema = z
   .object({
@@ -185,7 +234,8 @@ export const settingsSchema = z
     retry_minutes: z.number().int().min(1).default(60),
     max_attempts: z.number().int().min(1).default(3),
     stale_grace_hours: z.number().int().min(0).default(12),
-    keep_defaults: keepDefaultsSchema,
+    retention_defaults: retentionSchema.optional(),
+    keep_defaults: keepDefaultsSchema.optional(),
     s3_target: s3TargetSchema.optional(),
     telegram: z
       .object({
@@ -207,14 +257,26 @@ export const settingsSchema = z
 
 const sideValueSchema = z
   .object({
+    every: z.string().min(1),
     at: z.string().optional(),
-    keep: z.number().int().min(1).optional(),
+    retention: sideRetentionSchema.optional(),
   })
   .strict();
 
+const legacySideSchema = z.partialRecord(
+  z.enum(FREQS),
+  z
+    .object({
+      at: z.string().optional(),
+      keep: z.number().int().min(1).optional(),
+    })
+    .strict(),
+);
+
 const sideSchema = z
-  .partialRecord(z.enum(FREQS), sideValueSchema)
-  .default({});
+  .union([sideValueSchema, legacySideSchema])
+  .nullable()
+  .default(null);
 
 const databaseSchema = z
   .object({
@@ -226,28 +288,76 @@ const databaseSchema = z
   })
   .strict();
 
-const TASK_NAME_RE = /^[A-Za-z0-9_-]+$/;
+const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const TABLE_RE = /^(?:[^./\s]+\.)?[^./\s]+$/;
-const CLIENT_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
 export const taskSchema = z
   .object({
-    name: z
-      .string()
-      .min(1)
-      .regex(TASK_NAME_RE, "только латиница, цифры, - и _"),
+    name: z.string().min(1).regex(NAME_RE, "только латиница, цифры, - и _"),
     type: z.enum(["files", "mysql", "postgres", "s3"]),
-    client: z.string().min(1),
+    source: z.string().min(1),
     enabled: z.boolean().default(true),
     path: z.string().optional(),
     exclude: z.array(z.string()).default([]),
     mysql: databaseSchema.optional(),
     postgres: databaseSchema.optional(),
-    source: s3SourceSchema.optional(),
     local: sideSchema,
     s3: sideSchema,
   })
   .strict();
+
+export const projectSchema = z
+  .object({
+    sources: z.record(z.string(), sourceSchema).default({}),
+    tasks: z.array(taskSchema).default([]),
+  })
+  .strict();
+
+const projectsDocSchema = z
+  .object({ projects: z.record(z.string(), projectSchema).default({}) })
+  .strict();
+
+interface LegacySideEntry {
+  at?: string;
+  keep?: number;
+}
+
+/** Старый формат `local: {daily: {...}, weekly: {...}}` → одна лента. */
+function legacySide(
+  side: Partial<Record<Freq, LegacySideEntry>>,
+  defaults: Retention,
+): SideValue | null {
+  const enabled = FREQS.filter((freq) => side[freq]);
+  if (!enabled.length) return null;
+  const finest = enabled[0];
+  return {
+    every: LEGACY_EVERY[finest],
+    at: side[finest]?.at ?? LEGACY_AT[finest],
+    retention: {
+      last: 0,
+      hours: 0,
+      days: side.daily ? (side.daily.keep ?? defaults.days) : 0,
+      weeks: side.weekly ? (side.weekly.keep ?? defaults.weeks) : 0,
+      months: side.monthly ? (side.monthly.keep ?? defaults.months) : 0,
+      quarters: side.quarterly ? (side.quarterly.keep ?? defaults.quarters) : 0,
+    },
+  };
+}
+
+function normalizeSide(
+  side: z.infer<typeof sideSchema>,
+  defaults: Retention,
+): SideValue | null {
+  if (!side) return null;
+  if ("every" in side) {
+    return {
+      every: side.every,
+      at: side.at,
+      retention: side.retention ?? { ...defaults },
+    };
+  }
+  return legacySide(side, defaults);
+}
 
 function zodIssues(error: z.ZodError): Issue[] {
   return error.issues.map((issue) => ({
@@ -264,122 +374,129 @@ export interface Validated<T> {
 export function validateSettingsDoc(raw: unknown): Validated<Settings> {
   const parsed = settingsSchema.safeParse(raw ?? {});
   if (!parsed.success) return { issues: zodIssues(parsed.error) };
-  return { value: parsed.data, issues: [] };
+  const { keep_defaults, retention_defaults, ...rest } = parsed.data;
+  const defaults = {
+    ...DEFAULT_RETENTION,
+    ...(retention_defaults ?? (keep_defaults ? legacyRetention(keep_defaults) : {})),
+  };
+  return { value: { ...rest, retention_defaults: defaults }, issues: [] };
 }
 
-const clientsDocSchema = z
-  .object({ clients: z.record(z.string(), clientSchema).default({}) })
-  .strict();
-
-const tasksDocSchema = z
-  .object({ tasks: z.array(taskSchema).default([]) })
-  .strict();
-
-export function validateClientsDoc(
-  raw: unknown,
-): Validated<Record<string, Client>> {
-  const parsed = clientsDocSchema.safeParse(raw ?? {});
-  if (!parsed.success) return { issues: zodIssues(parsed.error) };
-  const issues: Issue[] = [];
-  for (const [name, client] of Object.entries(parsed.data.clients)) {
-    if (!name.trim()) {
-      issues.push({ path: `clients.${name}`, message: "пустое имя клиента" });
-    } else if (!CLIENT_NAME_RE.test(name)) {
-      issues.push({
-        path: `clients.${name}`,
-        message: "только латиница, цифры, - и _",
-      });
-    }
-    if (client.type === "ssh" && !client.ssh_key.trim()) {
-      issues.push({
-        path: `clients.${name}.ssh_key`,
-        message: "укажите путь к ключу",
-      });
-    }
-  }
-  return issues.length ? { issues } : { value: parsed.data.clients, issues: [] };
-}
-
-export function validateTasksDoc(
+export function validateProjectsDoc(
   raw: unknown,
   settings: Settings,
-  clients: Record<string, Client>,
-): Validated<Task[]> {
-  const parsed = tasksDocSchema.safeParse(raw ?? {});
+): Validated<Record<string, Project>> {
+  const parsed = projectsDocSchema.safeParse(raw ?? {});
   if (!parsed.success) return { issues: zodIssues(parsed.error) };
 
   const issues: Issue[] = [];
-  const names = new Set<string>();
+  const projects: Record<string, Project> = {};
 
-  parsed.data.tasks.forEach((task, index) => {
-    const base = `tasks.${index}`;
+  for (const [projectName, doc] of Object.entries(parsed.data.projects)) {
+    const base = `projects.${projectName}`;
     const push = (field: string, message: string) =>
       issues.push({ path: field ? `${base}.${field}` : base, message });
 
-    if (names.has(task.name)) push("name", "имя повторяется");
-    names.add(task.name);
-
-    const client = clients[task.client];
-    if (!client) {
-      push("client", `клиент "${task.client}" не описан в clients.yaml`);
-    } else if (task.type === "s3" && client.type !== "s3") {
-      push("client", "для type=s3 нужен клиент типа s3");
-    } else if (task.type !== "s3" && client.type !== "ssh") {
-      push("client", `для type=${task.type} нужен клиент типа ssh`);
+    if (!projectName.trim()) {
+      push("", "пустое имя проекта");
+    } else if (!NAME_RE.test(projectName)) {
+      push("", "только латиница, цифры, - и _");
     }
 
-    if (task.type === "files" && !task.path?.trim()) {
-      push("path", "для type=files нужен путь");
-    }
-    if (task.type === "mysql" && !task.mysql) {
-      push("mysql", "для type=mysql нужен блок mysql");
-    }
-    if (task.type === "postgres" && !task.postgres) {
-      push("postgres", "для type=postgres нужен блок postgres");
-    }
-    if (task.type === "s3" && !task.source) {
-      push("source", "для type=s3 нужен блок source");
-    }
-    if (task.type !== "s3" && task.source) {
-      push("source", "блок source только для type=s3");
-    }
-    if (task.type === "mysql" || task.type === "postgres") {
-      task.exclude.forEach((table, i) => {
-        if (!TABLE_RE.test(table)) {
-          push(`exclude.${i}`, "таблица: имя или база.таблица");
-        }
-      });
+    for (const sourceName of Object.keys(doc.sources)) {
+      if (!NAME_RE.test(sourceName)) {
+        push(
+          `sources.${sourceName}`,
+          "имя источника: только латиница, цифры, - и _",
+        );
+      }
     }
 
-    const localFreqs = Object.keys(task.local) as Freq[];
-    const s3Freqs = Object.keys(task.s3) as Freq[];
-    if (localFreqs.length === 0 && s3Freqs.length === 0) {
-      push("local", "укажите local и/или s3");
-    }
-    if (s3Freqs.length > 0 && localFreqs.length === 0) {
-      push(
-        "s3",
-        "сторона s3 требует local — копия в S3 загружается из локального снимка",
-      );
-    }
-    if (s3Freqs.length > 0 && !settings.s3_target) {
-      push("s3", "задан s3, но в settings.yaml нет s3_target");
-    }
+    const names = new Set<string>();
+    const tasks: Task[] = [];
 
-    for (const side of ["local", "s3"] as const) {
-      for (const [freq, opts] of Object.entries(task[side])) {
-        const field = `${side}.${freq}`;
-        if (!(FREQS as readonly string[]).includes(freq)) continue;
-        const typedFreq = freq as Freq;
+    doc.tasks.forEach((task, index) => {
+      const taskBase = `tasks.${index}`;
+      const taskPush = (field: string, message: string) =>
+        issues.push({
+          path: field ? `${base}.${taskBase}.${field}` : `${base}.${taskBase}`,
+          message,
+        });
+
+      if (names.has(task.name)) taskPush("name", "имя повторяется");
+      names.add(task.name);
+
+      const source = doc.sources[task.source];
+      if (!source) {
+        taskPush("source", `источник "${task.source}" не описан в проекте`);
+      } else if (task.type === "s3" && source.type !== "s3") {
+        taskPush("source", "для type=s3 нужен источник типа s3");
+      } else if (task.type !== "s3" && source.type !== "ssh") {
+        taskPush("source", `для type=${task.type} нужен источник типа ssh`);
+      }
+
+      if (task.type === "files" && !task.path?.trim()) {
+        taskPush("path", "для type=files нужен путь");
+      }
+      if (task.type === "mysql" && !task.mysql) {
+        taskPush("mysql", "для type=mysql нужен блок mysql");
+      }
+      if (task.type === "postgres" && !task.postgres) {
+        taskPush("postgres", "для type=postgres нужен блок postgres");
+      }
+      if (task.type === "mysql" || task.type === "postgres") {
+        task.exclude.forEach((table, i) => {
+          if (!TABLE_RE.test(table)) {
+            taskPush(`exclude.${i}`, "таблица: имя или база.таблица");
+          }
+        });
+      }
+
+      const local = normalizeSide(task.local, settings.retention_defaults);
+      const s3 = normalizeSide(task.s3, settings.retention_defaults);
+      if (!local && !s3) taskPush("local", "включите HDD и/или S3");
+      if (s3 && !local) {
+        taskPush(
+          "s3",
+          "сторона s3 требует local — копия в S3 загружается из локального снимка",
+        );
+      }
+      if (s3 && !settings.s3_target) {
+        taskPush("s3", "задан s3, но в settings.yaml нет s3_target");
+      }
+
+      for (const [side, value] of [
+        ["local", local],
+        ["s3", s3],
+      ] as const) {
+        if (!value) continue;
+        let valid = true;
         try {
-          parseAt(typedFreq, opts.at ?? DEFAULT_AT[typedFreq]);
+          parseEvery(value.every);
         } catch (error) {
-          if (error instanceof ScheduleError) push(`${field}.at`, error.message);
+          if (error instanceof ScheduleError) {
+            taskPush(`${side}.every`, error.message);
+            valid = false;
+          } else throw error;
+        }
+        if (!valid) continue;
+        try {
+          parseCadence(value.every, value.at);
+        } catch (error) {
+          if (error instanceof ScheduleError) taskPush(`${side}.at`, error.message);
           else throw error;
         }
       }
-    }
-  });
 
-  return issues.length ? { issues } : { value: parsed.data.tasks, issues: [] };
+      tasks.push({ ...task, project: projectName, local, s3 });
+    });
+
+    projects[projectName] = {
+      name: projectName,
+      sources: doc.sources,
+      tasks,
+    };
+  }
+
+  return issues.length ? { issues } : { value: projects, issues: [] };
 }

@@ -20,9 +20,9 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { JobRow } from "@/lib/api";
 import {
-  FREQ_LABEL,
   SIDE_LABEL,
   TYPE_LABEL,
+  everyLabel,
   formatNextRun,
   formatRelative,
   nextRun,
@@ -57,7 +57,7 @@ export function Dashboard() {
   const nextRuns = useMemo(
     () =>
       jobs
-        .map((job) => ({ job, next: nextRun(job.freq, job.at) }))
+        .map((job) => ({ job, next: nextRun(job.every, job.at) }))
         .sort((a, b) => a.next.getTime() - b.next.getTime())
         .slice(0, 4),
     [jobs],
@@ -66,7 +66,7 @@ export function Dashboard() {
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return jobs.filter((job) => {
-      if (query && !`${job.task} ${job.client}`.toLowerCase().includes(query)) return false;
+      if (query && !`${job.project} ${job.task}`.toLowerCase().includes(query)) return false;
       if (filter === "problems") return isProblem(job);
       if (filter === "running") return job.status === "running";
       if (filter === "planned") return job.status === "due" || job.status === "waiting";
@@ -78,7 +78,7 @@ export function Dashboard() {
   const groups = useMemo(() => {
     const map = new Map<string, JobRow[]>();
     for (const job of filtered) {
-      map.set(job.client, [...(map.get(job.client) ?? []), job]);
+      map.set(job.project, [...(map.get(job.project) ?? []), job]);
     }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [filtered]);
@@ -144,9 +144,9 @@ export function Dashboard() {
                 {problems.slice(0, 3).map((job) => (
                   <div key={job.key} className="flex items-center gap-2 text-xs">
                     <span className="size-1.5 shrink-0 rounded-full bg-danger" />
-                    <TaskLink name={job.task} className="truncate text-xs" />
+                    <TaskLink project={job.project} name={job.task} className="truncate text-xs" />
                     <span className="truncate text-faint" title={job.lastError ?? ""}>
-                      {job.lastError ?? `${job.side}/${job.freq}`}
+                      {job.lastError ?? `${SIDE_LABEL[job.side]}/${job.every}`}
                     </span>
                   </div>
                 ))}
@@ -176,9 +176,9 @@ export function Dashboard() {
                 nextRuns.map(({ job, next }) => (
                   <div key={job.key} className="flex items-center gap-3 text-sm">
                     <div className="min-w-0 flex-1">
-                      <TaskLink name={job.task} />
+                      <TaskLink project={job.project} name={job.task} />
                       <div className="text-[11px] text-faint">
-                        {SIDE_LABEL[job.side]} · {FREQ_LABEL[job.freq]}
+                        {SIDE_LABEL[job.side]} · {everyLabel(job.every)}
                       </div>
                     </div>
                     <Badge variant="outline" className="shrink-0 tabular-nums">
@@ -211,7 +211,7 @@ export function Dashboard() {
             <Input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Поиск по задаче или клиенту"
+              placeholder="Поиск по задаче или проекту"
               className="h-9 w-full sm:max-w-64"
             />
             <div className="flex flex-wrap gap-1">
@@ -246,26 +246,26 @@ export function Dashboard() {
                 description="Измените фильтр или поисковый запрос."
               />
             ) : (
-              <Accordion type="multiple" defaultValue={groups.map(([client]) => client)}>
-                {groups.map(([client, clientJobs]) => {
-                  const clientProblems = clientJobs.filter(isProblem).length;
+              <Accordion type="multiple" defaultValue={groups.map(([project]) => project)}>
+                {groups.map(([project, projectJobs]) => {
+                  const projectProblems = projectJobs.filter(isProblem).length;
                   return (
-                    <AccordionItem key={client} value={client}>
+                    <AccordionItem key={project} value={project}>
                       <AccordionTrigger className="px-1 text-sm">
                         <span className="flex items-center gap-2">
-                          <span className="font-medium">{client}</span>
+                          <span className="font-medium">{project}</span>
                           <span className="text-xs text-faint">
-                            {clientJobs.length}{" "}
-                            {plural(clientJobs.length, "задача", "задачи", "задач")}
+                            {projectJobs.length}{" "}
+                            {plural(projectJobs.length, "задача", "задачи", "задач")}
                           </span>
-                          {clientProblems ? (
-                            <Badge variant="danger">{clientProblems}</Badge>
+                          {projectProblems ? (
+                            <Badge variant="danger">{projectProblems}</Badge>
                           ) : null}
                         </span>
                       </AccordionTrigger>
                       <AccordionContent>
                         <div className="overflow-hidden rounded-[14px] border border-border">
-                          {clientJobs.map((job, index) => (
+                          {projectJobs.map((job, index) => (
                             <div
                               key={job.key}
                               className={cn(
@@ -275,11 +275,11 @@ export function Dashboard() {
                             >
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <TaskLink name={job.task} />
+                                  <TaskLink project={job.project} name={job.task} />
                                   <Badge variant="outline">{TYPE_LABEL[job.type]}</Badge>
                                 </div>
                                 <div className="mt-0.5 text-[11px] text-faint">
-                                  {SIDE_LABEL[job.side]} · {FREQ_LABEL[job.freq]} · {job.at}
+                                  {SIDE_LABEL[job.side]} · {everyLabel(job.every)} · {job.at}
                                 </div>
                                 {job.lastError ? (
                                   <div className="mt-1 truncate text-[11px] text-danger" title={job.lastError}>

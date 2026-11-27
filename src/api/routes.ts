@@ -2,13 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { Hono, type Context } from "hono";
 
-import { FREQS, type Freq } from "../../shared/schedule.ts";
-import type { Task } from "../../shared/schemas.ts";
+import { EVERY_PRESETS } from "../../shared/schedule.ts";
+import { taskId, type Task } from "../../shared/schemas.ts";
 import { PROJECT_DIR, type LoadedConfig } from "../config/load.ts";
 import { pathsOf } from "../config/paths.ts";
 import { secrets } from "../config/secrets.ts";
 import type { ConfigStore } from "../config/store.ts";
-import { checkClient } from "../engine/check.ts";
+import { checkSource } from "../engine/check.ts";
 import {
   createKey,
   KeyError,
@@ -65,13 +65,18 @@ export function secretUsage(config: LoadedConfig): Map<string, string[]> {
   if (config.settings.telegram) {
     addUsage(map, config.settings.telegram.token_env, "Telegram");
   }
-  for (const task of config.tasks) {
-    if (task.mysql) addUsage(map, task.mysql.password_env, `задача ${task.name}`);
-    if (task.postgres) addUsage(map, task.postgres.password_env, `задача ${task.name}`);
-    if (task.source) {
-      addUsage(map, task.source.access_key_env, `задача ${task.name}`);
-      addUsage(map, task.source.secret_key_env, `задача ${task.name}`);
+  for (const project of Object.values(config.projects)) {
+    for (const [name, source] of Object.entries(project.sources)) {
+      if (source.type !== "s3") continue;
+      const who = `источник ${project.name}/${name}`;
+      addUsage(map, source.access_key_env, who);
+      addUsage(map, source.secret_key_env, who);
     }
+  }
+  for (const task of config.tasks) {
+    const who = `задача ${taskId(task)}`;
+    if (task.mysql) addUsage(map, task.mysql.password_env, who);
+    if (task.postgres) addUsage(map, task.postgres.password_env, who);
   }
   return map;
 }
@@ -89,20 +94,22 @@ function safePaths(config: LoadedConfig) {
   }
 }
 
-function snapshotsOf(config: LoadedConfig, name: string) {
-  const task = config.tasks.find((item) => item.name === name);
+function snapshotsOf(config: LoadedConfig, project: string, name: string) {
+  const task = config.tasks.find(
+    (item) => item.project === project && item.name === name,
+  );
   if (!task) return null;
   const paths = safePaths(config);
   if (!paths) return [];
   const root = taskRoot(paths.localRoot, task);
   return listSnapshots(root).map((snap) => ({
-    freq: snap.freq,
     stamp: snap.stamp,
     createdAt: snap.createdAt.toISOString(),
     kind: (snap.meta.kind as string) ?? "files",
     source: (snap.meta.source as string) ?? null,
     database: (snap.meta.database as string) ?? null,
     base: (snap.meta.base as string) ?? null,
+    shipped: (snap.meta.shipped as string) ?? null,
   }));
 }
 
@@ -131,7 +138,7 @@ export function createApi(deps: ApiDeps): Hono {
     c.json(outcome.body as never, outcome.status as 200);
 
   const saveConfig = (
-    file: "tasks" | "clients",
+    file: "projects",
     doc: unknown,
     revision: string,
     changes: unknown,
@@ -219,7 +226,7 @@ export function createApi(deps: ApiDeps): Hono {
       lastBackup,
       revisions: config?.revisions ?? null,
       tasks: config?.tasks ?? [],
-      clients: config ? Object.keys(config.clients) : [],
+      projects: config ? Object.keys(config.projects) : [],
       configError: deps.store.lastError
         ? {
             message: deps.store.lastError.message,
@@ -235,28 +242,12 @@ export function createApi(deps: ApiDeps): Hono {
     });
   });
 
-  app.get("/api/tasks", (c) => {
+  app.get("/api/projects", (c) => {
     const config = safeConfig(deps.store);
     if (!config) return c.json({ error: "конфиг не загружен" }, 503);
     return c.json({
-      tasks: config.tasks,
-      clients: Object.keys(config.clients),
-      revisions: { tasks: config.revisions.tasks, clients: config.revisions.clients },
-    });
-  });
-
-  app.get("/api/clients", (c) => {
-    const config = safeConfig(deps.store);
-    if (!config) return c.json({ error: "конфиг не загружен" }, 503);
-    return c.json({
-      clients: config.clients,
-      tasks: config.tasks.map((task) => ({
-        name: task.name,
-        type: task.type,
-        client: task.client,
-        enabled: task.enabled,
-      })),
-      revisions: { clients: config.revisions.clients },
+      projects: Object.values(config.projects),
+      revisions: { projects: config.revisions.projects },
     });
   });
 
@@ -271,7 +262,7 @@ export function createApi(deps: ApiDeps): Hono {
       retry_minutes: settings.retry_minutes,
       max_attempts: settings.max_attempts,
       stale_grace_hours: settings.stale_grace_hours,
-      keep_defaults: settings.keep_defaults,
+      retention_defaults: settings.retention_defaults,
       s3_target: settings.s3_target
         ? {
             endpoint: readEnv(settings.s3_target.endpoint_env),
@@ -288,18 +279,24 @@ export function createApi(deps: ApiDeps): Hono {
       paths: safePaths(config),
       counts: {
         tasks: config.tasks.length,
-        clients: Object.keys(config.clients).length,
+        projects: Object.keys(config.projects).length,
       },
     });
   });
 
-  app.get("/api/tasks/:name", (c) => {
+  app.get("/api/projects/:project/tasks/:name", (c) => {
     const config = safeConfig(deps.store);
     if (!config) return c.json({ error: "конфиг не загружен" }, 503);
+    const project = c.req.param("project");
     const name = c.req.param("name");
-    const task = config.tasks.find((item) => item.name === name);
+    const task = config.tasks.find(
+      (item) => item.project === project && item.name === name,
+    );
     if (!task) return c.json({ error: "задача не найдена" }, 404);
-    return c.json({ task, snapshots: snapshotsOf(config, name) ?? [] });
+    return c.json({
+      task,
+      snapshots: snapshotsOf(config, project, name) ?? [],
+    });
   });
 
   app.get("/api/logs", (c) => {
@@ -357,9 +354,9 @@ export function createApi(deps: ApiDeps): Hono {
 
   app.post("/api/run", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
+      project?: string;
       task?: string;
       side?: Side;
-      freq?: Freq;
       keys?: string[];
     };
     if (Array.isArray(body.keys)) {
@@ -367,9 +364,9 @@ export function createApi(deps: ApiDeps): Hono {
     }
     const selected = deps.scheduler.jobs.filter(
       (job) =>
+        (!body.project || job.task.project === body.project) &&
         (!body.task || job.task.name === body.task) &&
-        (!body.side || job.side === body.side) &&
-        (!body.freq || job.target.freq === body.freq),
+        (!body.side || job.side === body.side),
     );
     if (!selected.length) {
       return c.json({ error: "нет задач, подходящих под фильтры" }, 404);
@@ -380,11 +377,11 @@ export function createApi(deps: ApiDeps): Hono {
 
   app.post("/api/validate", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
-      file?: "clients" | "tasks";
+      file?: "projects";
       data?: unknown;
     };
-    if (body.file !== "clients" && body.file !== "tasks") {
-      return c.json({ error: "file должен быть clients или tasks" }, 400);
+    if (body.file !== "projects") {
+      return c.json({ error: "file должен быть projects" }, 400);
     }
     return c.json({ issues: deps.store.validateOnly(body.file, body.data) });
   });
@@ -458,47 +455,26 @@ export function createApi(deps: ApiDeps): Hono {
     return c.json({ removed, revision: secrets().revision() });
   });
 
-  app.put("/api/tasks", async (c) => {
+  app.put("/api/projects", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
-      tasks?: unknown;
-      revision?: string;
-      secrets?: unknown;
-      secretsRevision?: string;
-    };
-    if (!Array.isArray(body.tasks) || typeof body.revision !== "string") {
-      return c.json({ error: "нужны tasks и revision" }, 400);
-    }
-    return respond(
-      c,
-      saveConfig(
-        "tasks",
-        { tasks: body.tasks },
-        body.revision,
-        body.secrets,
-        body.secretsRevision,
-      ),
-    );
-  });
-
-  app.put("/api/clients", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      clients?: unknown;
+      projects?: unknown;
       revision?: string;
       secrets?: unknown;
       secretsRevision?: string;
     };
     if (
-      !body.clients ||
-      typeof body.clients !== "object" ||
+      !body.projects ||
+      typeof body.projects !== "object" ||
+      Array.isArray(body.projects) ||
       typeof body.revision !== "string"
     ) {
-      return c.json({ error: "нужны clients и revision" }, 400);
+      return c.json({ error: "нужны projects и revision" }, 400);
     }
     return respond(
       c,
       saveConfig(
-        "clients",
-        { clients: body.clients },
+        "projects",
+        { projects: body.projects },
         body.revision,
         body.secrets,
         body.secretsRevision,
@@ -506,13 +482,19 @@ export function createApi(deps: ApiDeps): Hono {
     );
   });
 
-  app.post("/api/clients/:name/check", async (c) => {
+  app.post("/api/projects/:project/sources/:source/check", async (c) => {
     const config = safeConfig(deps.store);
     if (!config) return c.json({ error: "конфиг не загружен" }, 503);
-    return c.json({ items: await checkClient(config, c.req.param("name")) });
+    return c.json({
+      items: await checkSource(
+        config,
+        c.req.param("project"),
+        c.req.param("source"),
+      ),
+    });
   });
 
-  app.get("/api/frequencies", (c) => c.json({ frequencies: FREQS }));
+  app.get("/api/cadences", (c) => c.json({ intervals: EVERY_PRESETS }));
 
   app.get("/api/keys", async (c) => {
     const [keys, other] = await Promise.all([

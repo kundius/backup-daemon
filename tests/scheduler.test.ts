@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { LoadedConfig } from "../src/config/load.ts";
 import { buildJobs } from "../src/engine/scheduler.ts";
+import { DEFAULT_RETENTION } from "../shared/schedule.ts";
 
 function config(overrides: Partial<LoadedConfig["settings"]> = {}): LoadedConfig {
   return {
@@ -12,64 +13,70 @@ function config(overrides: Partial<LoadedConfig["settings"]> = {}): LoadedConfig
       retry_minutes: 60,
       max_attempts: 3,
       stale_grace_hours: 12,
-      keep_defaults: { daily: 7, weekly: 4, monthly: 12, quarterly: 8 },
+      retention_defaults: DEFAULT_RETENTION,
       web: { enabled: true, host: "127.0.0.1", port: 8787 },
       ...overrides,
     },
-    clients: {},
+    projects: {},
     tasks: [
       {
+        project: "p",
+        source: "vps",
         name: "site",
         type: "files",
-        client: "ssh",
         enabled: true,
         path: "/srv/site",
         exclude: [],
-        local: { daily: { at: "03:00" } },
-        s3: { weekly: { keep: 2 } },
+        local: { every: "1d", at: "03:00", retention: DEFAULT_RETENTION },
+        s3: {
+          every: "1w",
+          at: "sun 03:00",
+          retention: DEFAULT_RETENTION,
+        },
       },
       {
+        project: "p",
+        source: "vps",
         name: "off",
         type: "files",
-        client: "ssh",
         enabled: false,
         path: "/srv/off",
         exclude: [],
-        local: { daily: {} },
-        s3: {},
+        local: { every: "1d", at: "03:00", retention: DEFAULT_RETENTION },
+        s3: null,
       },
     ],
-    revisions: { settings: "a", clients: "b", tasks: "c" },
-    raw: { settings: {}, clients: {}, tasks: {} },
+    revisions: { settings: "a", projects: "b" },
+    raw: { settings: {}, projects: {} },
   };
 }
 
 describe("построение задач", () => {
-  it("пропускает выключенные и подставляет значения по умолчанию", () => {
+  it("одна задача на сторону, выключенные пропускаются", () => {
     const jobs = buildJobs(config());
-    expect(jobs.map((job) => job.key)).toEqual([
-      "site/local/daily",
-      "site/s3/weekly",
-    ]);
-    expect(jobs[0].target.keep).toBe(7);
-    expect(jobs[1].target.keep).toBe(2);
+    expect(jobs.map((job) => job.key)).toEqual(["p/site/local", "p/site/s3"]);
+    expect(jobs[0].target.retention.days).toBe(7);
     expect(jobs[1].target.at).toBe("sun 03:00");
   });
 
-  it("keep по умолчанию применяется и к облаку", () => {
+  it("частота и якорь попадают в target", () => {
     const base = config();
     base.tasks = [
       {
-        name: "cloud",
-        type: "s3",
-        client: "cloud",
+        project: "p",
+        source: "vps",
+        name: "db",
+        type: "mysql",
         enabled: true,
         exclude: [],
-        local: { weekly: { at: "sat 01:00" } },
-        s3: { weekly: {} },
+        local: { every: "6h", at: "00:00", retention: DEFAULT_RETENTION },
+        s3: null,
       },
     ];
-    const jobs = buildJobs(base);
-    expect(jobs.map((job) => job.target.keep)).toEqual([4, 4]);
+    const [job] = buildJobs(base);
+    expect(job.target.every).toBe("6h");
+    expect(job.target.cadence.unit).toBe("h");
+    expect(job.target.cadence.amount).toBe(6);
+    expect(job.key).toBe("p/db/local");
   });
 });

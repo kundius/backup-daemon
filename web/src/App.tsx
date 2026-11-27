@@ -3,7 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { EmptyState } from "@/components/PageHeader";
 import { Dashboard } from "@/pages/Dashboard";
-import { ClientsPage } from "@/pages/Clients";
+import { ProjectsPage } from "@/pages/Projects";
 import { DocsPage } from "@/pages/Docs";
 import { LogsPage } from "@/pages/Logs";
 import { SettingsPage } from "@/pages/Settings";
@@ -17,10 +17,10 @@ export function App() {
       <Route element={<AppShell />}>
         <Route index element={<Dashboard />} />
         <Route path="tasks" element={<TasksPage />} />
-        <Route path="tasks/new" element={<TaskEditorPage />} />
-        <Route path="tasks/:name" element={<TaskDetailPage />} />
-        <Route path="tasks/:name/edit" element={<TaskEditorPage />} />
-        <Route path="clients" element={<ClientsPage />} />
+        <Route path="tasks/:project/:name" element={<TaskDetailPage />} />
+        <Route path="tasks/:project/:name/edit" element={<TaskEditorPage />} />
+        <Route path="projects" element={<ProjectsPage />} />
+        <Route path="projects/:project/tasks/new" element={<TaskEditorPage />} />
         <Route path="logs" element={<LogsPage />} />
         <Route path="docs" element={<DocsPage />} />
         <Route path="settings" element={<SettingsPage />} />

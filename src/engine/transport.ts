@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import type { SshClient } from "../../shared/schemas.ts";
+import type { SshSource } from "../../shared/schemas.ts";
 import { expandHome } from "../config/load.ts";
 
 export class JobError extends Error {
@@ -22,7 +22,7 @@ export function shellQuote(args: string[]): string {
     .join(" ");
 }
 
-export function sshOptions(client: SshClient): string[] {
+export function sshOptions(client: SshSource): string[] {
   return [
     "-p",
     String(client.port ?? 22),
@@ -43,7 +43,7 @@ export function sshOptions(client: SshClient): string[] {
   ];
 }
 
-export function sshArgv(client: SshClient, remoteCommand: string): string[] {
+export function sshArgv(client: SshSource, remoteCommand: string): string[] {
   return [
     "ssh",
     ...sshOptions(client),
@@ -52,7 +52,7 @@ export function sshArgv(client: SshClient, remoteCommand: string): string[] {
   ];
 }
 
-export function rsyncSsh(client: SshClient): string {
+export function rsyncSsh(client: SshSource): string {
   return shellQuote(["ssh", ...sshOptions(client)]);
 }
 

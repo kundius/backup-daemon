@@ -16,8 +16,8 @@ import {
 } from "../src/engine/jobs.ts";
 import { runAsync, JobError } from "../src/engine/transport.ts";
 import { taskRoot, mirrorRoot } from "../src/engine/paths.ts";
-import { parseAt } from "../shared/schedule.ts";
-import type { MysqlConfig, S3Client, Task } from "../shared/schemas.ts";
+import { parseCadence, type Retention } from "../shared/schedule.ts";
+import type { MysqlConfig, S3Source, Task } from "../shared/schemas.ts";
 import { makeFixture, type Fixture } from "./support.ts";
 
 vi.mock("../src/config/secrets.ts", () => ({
@@ -45,46 +45,47 @@ vi.mock("../src/engine/transport.ts", async (importOriginal) => {
 
 const { spawn } = await import("node:child_process");
 
-const TASKS = `
-tasks:
-  - name: site1-files
-    type: files
-    client: site1
-    path: /home/u1/site1/
-    exclude: ["*.log"]
-    local: {daily: {keep: 2}}
-    s3: {daily: {keep: 1}}
-  - name: shop-db
-    type: mysql
-    client: site1
-    mysql: {user: root, database: shop, password_env: DB_PASS, port: 3307}
-    local: {daily: {keep: 1}}
-    s3: {daily: {keep: 1}}
-  - name: blog-db
-    type: postgres
-    client: site1
-    postgres: {user: blog, database: blog, password_env: BLOG_PWD}
-    local: {daily: {keep: 1}}
-    s3: {daily: {keep: 1}}
-  - name: site1-mirror
-    type: s3
-    client: cloud
-    source: {bucket: cloud-bucket, access_key_env: CLOUD_KEY, secret_key_env: CLOUD_SECRET}
-    local: {daily: {}}
-    s3: {daily: {}}
-`;
-
-const CLIENTS = `
-clients:
-  site1:
-    type: ssh
-    host: site1.example.com
-    user: u1
-    ssh_key: ~/.ssh/key
-  cloud:
-    type: s3
-    endpoint: https://s3.cloud.example
-    region: ru-1
+const PROJECTS = `
+projects:
+  acme:
+    sources:
+      vps:
+        type: ssh
+        host: site1.example.com
+        user: u1
+        ssh_key: ~/.ssh/key
+      cloud:
+        type: s3
+        endpoint: https://s3.cloud.example
+        region: ru-1
+        bucket: cloud-bucket
+        access_key_env: CLOUD_KEY
+        secret_key_env: CLOUD_SECRET
+    tasks:
+      - name: site1-files
+        type: files
+        source: vps
+        path: /home/u1/site1/
+        exclude: ["*.log"]
+        local: {every: 1d, at: "03:30", retention: {days: 2}}
+        s3: {every: 1d, at: "03:30", retention: {days: 1}}
+      - name: shop-db
+        type: mysql
+        source: vps
+        mysql: {user: root, database: shop, password_env: DB_PASS, port: 3307}
+        local: {every: 1d, at: "03:30", retention: {days: 1}}
+        s3: {every: 1d, at: "03:30", retention: {days: 1}}
+      - name: blog-db
+        type: postgres
+        source: vps
+        postgres: {user: blog, database: blog, password_env: BLOG_PWD}
+        local: {every: 1d, at: "03:30", retention: {days: 1}}
+        s3: {every: 1d, at: "03:30", retention: {days: 1}}
+      - name: site1-mirror
+        type: s3
+        source: cloud
+        local: {every: 1d, at: "03:30"}
+        s3: {every: 1d, at: "03:30"}
 `;
 
 let fixture: Fixture;
@@ -107,8 +108,22 @@ function fakeTransport(argv: string[]) {
   return Promise.resolve(OK);
 }
 
-function target(freq: "daily" | "weekly" = "daily", keep?: number): Target {
-  return { freq, schedule: parseAt(freq, "03:30"), at: "03:30", keep };
+function target(retention: Partial<Retention> = {}): Target {
+  const cadence = parseCadence("1d", "03:30");
+  return {
+    every: "1d",
+    at: "03:30",
+    cadence,
+    retention: {
+      last: 0,
+      hours: 0,
+      days: 0,
+      weeks: 0,
+      months: 0,
+      quarters: 0,
+      ...retention,
+    },
+  };
 }
 
 function task(name: string): Task {
@@ -127,7 +142,7 @@ function fakeChild(stdout: string, code: number, stderr = ""): unknown {
 beforeEach(() => {
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  fixture = makeFixture({ clients: CLIENTS, tasks: TASKS });
+  fixture = makeFixture({ projects: PROJECTS });
   config = loadContext(fixture.configDir);
   runMock.mockReset();
   runMock.mockImplementation(fakeTransport);
@@ -141,11 +156,19 @@ afterEach(() => {
 
 describe("рабочие конфиги для S3", () => {
   it("sourceRemote берёт весь бакет задачи", () => {
-    expect(sourceRemote({ bucket: "b", access_key_env: "A", secret_key_env: "S" })).toBe(":s3:b");
+    expect(
+      sourceRemote({
+        type: "s3",
+        endpoint: "https://e",
+        bucket: "b",
+        access_key_env: "A",
+        secret_key_env: "S",
+      }),
+    ).toBe(":s3:b");
   });
 
   it("targetRemote собирает путь из частей", () => {
-    expect(targetRemote(config, "site1", "", "daily")).toBe(":s3:my-backups/site1/daily");
+    expect(targetRemote(config, "site1", "")).toBe(":s3:my-backups/site1");
   });
 
   it("targetRemote без s3_target — ошибка", () => {
@@ -155,7 +178,7 @@ describe("рабочие конфиги для S3", () => {
 
   it("rcloneEnv подставляет endpoint и регион клиента, ключи задачи", () => {
     const env = rcloneEnv(
-      sourceConnection(config.clients.cloud as S3Client, task("site1-mirror").source!),
+      sourceConnection(config.projects.acme.sources.cloud as S3Source),
     );
     expect(env).toMatchObject({
       RCLONE_S3_PROVIDER: "Other",
@@ -203,12 +226,12 @@ describe("рабочие конфиги для S3", () => {
 describe("local/files", () => {
   it("забирает файлы через rsync, публикует снимок и чистит старые", async () => {
     const t = task("site1-files");
-    const slot = new Date("2026-11-18T03:30:00.000Z");
-    const result = await execute(config, t, "local", target("daily", 2), slot);
-    expect(result).toBe("daily/2026-11-18");
+    const slot = new Date(2026, 10, 18, 3, 30, 0);
+    const result = await execute(config, t, "local", target({ days: 2 }), slot);
+    expect(result).toBe("snapshots/2026-11-18T03-30-00");
 
     const root = taskRoot(fixture.localRoot, t);
-    const final = path.join(root, "daily", "2026-11-18");
+    const final = path.join(root, "snapshots", "2026-11-18T03-30-00");
     expect(fs.existsSync(path.join(final, "file.txt"))).toBe(true);
     expect(JSON.parse(fs.readFileSync(path.join(final, "meta.json"), "utf8"))).toMatchObject({
       kind: "files",
@@ -225,8 +248,8 @@ describe("local/files", () => {
 
   it("второй снимок ссылается на предыдущий через --link-dest", async () => {
     const t = task("site1-files");
-    await execute(config, t, "local", target("daily", 5), new Date("2026-11-18T03:30:00Z"));
-    await execute(config, t, "local", target("daily", 5), new Date("2026-11-19T03:30:00Z"));
+    await execute(config, t, "local", target({ days: 5 }), new Date(2026, 10, 18, 3, 30, 0));
+    await execute(config, t, "local", target({ days: 5 }), new Date(2026, 10, 19, 3, 30, 0));
     const second = runMock.mock.calls[1][0];
     expect(second.find((arg) => arg.startsWith("--link-dest="))).toContain("2026-11-18");
   });
@@ -236,7 +259,7 @@ describe("local/files", () => {
       ...config,
       settings: { ...config.settings, bandwidth_limit_mbit: 8 },
     } as LoadedConfig;
-    await execute(limited, task("site1-files"), "local", target(), new Date("2026-11-18T03:30:00Z"));
+    await execute(limited, task("site1-files"), "local", target(), new Date(2026, 10, 18, 3, 30, 0));
     expect(runMock.mock.calls[0][0]).toContain("--bwlimit=976");
   });
 
@@ -247,7 +270,7 @@ describe("local/files", () => {
       task("site1-files"),
       "local",
       target(),
-      new Date("2026-11-18T03:30:00Z"),
+      new Date(2026, 10, 18, 3, 30, 0),
       { progress: (step) => steps.push(step) },
     );
     expect(steps).toEqual(["rsync"]);
@@ -260,10 +283,10 @@ describe("local/mysql", () => {
       fakeChild("-- MySQL dump\n-- Dump completed on 2026\n", 0) as never,
     );
     const t = task("shop-db");
-    const result = await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
-    expect(result).toBe("daily/2026-11-18");
+    const result = await execute(config, t, "local", target({ days: 1 }), new Date(2026, 10, 18, 3, 30, 0));
+    expect(result).toBe("snapshots/2026-11-18T03-30-00");
 
-    const final = path.join(taskRoot(fixture.localRoot, t), "daily", "2026-11-18");
+    const final = path.join(taskRoot(fixture.localRoot, t), "snapshots", "2026-11-18T03-30-00");
     expect(fs.existsSync(path.join(final, "dump.sql.gz"))).toBe(true);
     expect(JSON.parse(fs.readFileSync(path.join(final, "meta.json"), "utf8"))).toMatchObject({
       kind: "mysql",
@@ -279,7 +302,7 @@ describe("local/mysql", () => {
       fakeChild("-- Dump completed on 2026\n", 0) as never,
     );
     const t = { ...task("shop-db"), exclude: ["sessions", "other.logs"] };
-    await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, t, "local", target({ days: 1 }), new Date(2026, 10, 18, 3, 30, 0));
 
     const argv = spawnMock.mock.calls[0][1] as string[];
     const remote = argv[argv.length - 1];
@@ -290,21 +313,21 @@ describe("local/mysql", () => {
   it("ненулевой код mysqldump — ошибка с текстом stderr", async () => {
     spawnMock.mockImplementation(() => fakeChild("", 2, "Access denied") as never);
     await expect(
-      execute(config, task("shop-db"), "local", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("shop-db"), "local", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/кодом 2: Access denied/);
   });
 
   it("дамп без маркера окончания считается неполным", async () => {
     spawnMock.mockImplementation(() => fakeChild("обрыв посередине", 0) as never);
     await expect(
-      execute(config, task("shop-db"), "local", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("shop-db"), "local", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/дамп неполный/);
   });
 
   it("задача mysql без блока mysql — ошибка", async () => {
-    const broken = { name: "x", type: "mysql", client: "site1", enabled: true, exclude: [], local: {}, s3: {} } as unknown as Task;
+    const broken = { project: "acme", source: "vps", name: "x", type: "mysql", enabled: true, exclude: [], local: {}, s3: {} } as unknown as Task;
     await expect(
-      execute(config, broken, "local", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, broken, "local", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/не задан блок mysql/);
   });
 
@@ -315,7 +338,7 @@ describe("local/mysql", () => {
     } as LoadedConfig;
     spawnMock.mockImplementation(() => fakeChild("Dump completed\n", 0) as never);
     await expect(
-      execute(limited, task("shop-db"), "local", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(limited, task("shop-db"), "local", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).resolves.toBeDefined();
   });
 });
@@ -326,10 +349,10 @@ describe("local/postgres", () => {
   it("снимает дамп pg_dump по ssh и публикует снимок", async () => {
     spawnMock.mockImplementation(() => fakeChild(PGDUMP, 0) as never);
     const t = task("blog-db");
-    const result = await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
-    expect(result).toBe("daily/2026-11-18");
+    const result = await execute(config, t, "local", target({ days: 1 }), new Date(2026, 10, 18, 3, 30, 0));
+    expect(result).toBe("snapshots/2026-11-18T03-30-00");
 
-    const final = path.join(taskRoot(fixture.localRoot, t), "daily", "2026-11-18");
+    const final = path.join(taskRoot(fixture.localRoot, t), "snapshots", "2026-11-18T03-30-00");
     expect(fs.readFileSync(path.join(final, "dump.pgdump"), "utf8")).toBe(PGDUMP);
     expect(JSON.parse(fs.readFileSync(path.join(final, "meta.json"), "utf8"))).toMatchObject({
       kind: "postgres",
@@ -354,7 +377,7 @@ describe("local/postgres", () => {
       return child as never;
     });
     const t = { ...task("blog-db"), exclude: ["sessions", "public.logs"] };
-    await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, t, "local", target({ days: 1 }), new Date(2026, 10, 18, 3, 30, 0));
 
     expect(stdin).toBe("значение-BLOG_PWD\n");
     const argv = spawnMock.mock.calls[0][1] as string[];
@@ -366,21 +389,21 @@ describe("local/postgres", () => {
   it("ненулевой код pg_dump — ошибка с текстом stderr", async () => {
     spawnMock.mockImplementation(() => fakeChild("", 1, "password authentication failed") as never);
     await expect(
-      execute(config, task("blog-db"), "local", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("blog-db"), "local", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/pg_dump завершился с кодом 1: password authentication failed/);
   });
 
   it("вывод без заголовка PGDMP считается неполным", async () => {
     spawnMock.mockImplementation(() => fakeChild("обрыв", 0) as never);
     await expect(
-      execute(config, task("blog-db"), "local", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("blog-db"), "local", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/дамп неполный/);
   });
 
   it("задача postgres без блока postgres — ошибка", async () => {
-    const broken = { name: "x", type: "postgres", client: "site1", enabled: true, exclude: [], local: {}, s3: {} } as unknown as Task;
+    const broken = { project: "acme", source: "vps", name: "x", type: "postgres", enabled: true, exclude: [], local: {}, s3: {} } as unknown as Task;
     await expect(
-      execute(config, broken, "local", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, broken, "local", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/не задан блок postgres/);
   });
 });
@@ -388,19 +411,19 @@ describe("local/postgres", () => {
 describe("s3/postgres", () => {
   it("загружает pgdump из последнего снимка", async () => {
     spawnMock.mockImplementation(() => fakeChild("PGDMP", 0) as never);
-    await execute(config, task("blog-db"), "local", target(), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, task("blog-db"), "local", target(), new Date(2026, 10, 18, 3, 30, 0));
     runMock.mockClear();
     const result = await execute(
       config,
       task("blog-db"),
       "s3",
-      target("daily", 1),
-      new Date("2026-11-18T03:30:00Z"),
+      target({ days: 1 }),
+      new Date(2026, 10, 18, 3, 30, 0),
     );
-    expect(result).toMatch(/2026-11-18\.pgdump из снимка daily\/2026-11-18/);
+    expect(result).toMatch(/2026-11-18T03-30-00\.pgdump из снимка 2026-11-18T03-30-00/);
     const copy = runMock.mock.calls.find((call) => call[0][1] === "copyto");
     expect(copy?.[0][2]).toMatch(/dump\.pgdump$/);
-    expect(copy?.[0][3]).toMatch(/2026-11-18\.pgdump$/);
+    expect(copy?.[0][3]).toMatch(/2026-11-18T03-30-00\.pgdump$/);
   });
 });
 
@@ -412,9 +435,9 @@ describe("local/s3 (зеркало)", () => {
       t,
       "local",
       target(),
-      new Date("2026-11-18T03:30:00Z"),
+      new Date(2026, 10, 18, 3, 30, 0),
     );
-    expect(result).toBe("daily/2026-11-18");
+    expect(result).toBe("snapshots/2026-11-18T03-30-00");
 
     const [syncArgv, syncOptions] = runMock.mock.calls[0];
     expect(syncArgv.slice(0, 3)).toEqual(["rclone", "sync", ":s3:cloud-bucket"]);
@@ -425,7 +448,7 @@ describe("local/s3 (зеркало)", () => {
     expect(snapshot[0]).toBe("rsync");
     expect(snapshot).toContain(`--link-dest=${mirrorRoot(fixture.localRoot, t)}`);
 
-    const final = path.join(taskRoot(fixture.localRoot, t), "daily", "2026-11-18");
+    const final = path.join(taskRoot(fixture.localRoot, t), "snapshots", "2026-11-18T03-30-00");
     expect(fs.existsSync(path.join(final, "file.txt"))).toBe(true);
     expect(
       JSON.parse(fs.readFileSync(path.join(final, "meta.json"), "utf8")),
@@ -434,22 +457,22 @@ describe("local/s3 (зеркало)", () => {
 
   it("чистит старые снимки по keep", async () => {
     const t = task("site1-mirror");
-    await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
-    await execute(config, t, "local", target("daily", 1), new Date("2026-11-19T03:30:00Z"));
-    const daily = path.join(taskRoot(fixture.localRoot, t), "daily");
-    expect(fs.readdirSync(daily)).toEqual(["2026-11-19"]);
+    await execute(config, t, "local", target({ days: 1 }), new Date(2026, 10, 18, 3, 30, 0));
+    await execute(config, t, "local", target({ days: 1 }), new Date(2026, 10, 19, 3, 30, 0));
+    const daily = path.join(taskRoot(fixture.localRoot, t), "snapshots");
+    expect(fs.readdirSync(daily)).toEqual(["2026-11-19T03-30-00"]);
   });
 });
 
 describe("s3/files", () => {
   it("без локальных снимков — ошибка", async () => {
     await expect(
-      execute(config, task("site1-files"), "s3", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("site1-files"), "s3", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/нет локальных снимков/);
   });
 
   it("архивирует снимок, загружает и удаляет лишние копии в S3", async () => {
-    await execute(config, task("site1-files"), "local", target("daily", 2), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, task("site1-files"), "local", target({ days: 2 }), new Date(2026, 10, 18, 3, 30, 0));
     runMock.mockClear();
     runMock.mockImplementation(async (argv: string[]) => {
       if (argv[0] === "rclone" && argv[1] === "lsjson") {
@@ -471,10 +494,10 @@ describe("s3/files", () => {
       config,
       task("site1-files"),
       "s3",
-      target("daily", 1),
-      new Date("2026-11-18T03:30:00Z"),
+      target({ last: 1 }),
+      new Date(2026, 10, 18, 3, 30, 0),
     );
-    expect(result).toMatch(/2026-11-18\.tar\.gz из снимка daily\/2026-11-18/);
+    expect(result).toMatch(/2026-11-18T03-30-00\.tar\.gz из снимка 2026-11-18T03-30-00/);
 
     const packing = runMock.mock.calls
       .map((call) => call[0])
@@ -490,15 +513,39 @@ describe("s3/files", () => {
     expect(deletions).toEqual([expect.stringMatching(/2026-11-10\.tar\.gz$/)]);
   });
 
+  it("не грузит повторно уже отгруженный снимок", async () => {
+    const t = task("site1-files");
+    await execute(config, t, "local", target(), new Date(2026, 10, 18, 3, 30, 0));
+    runMock.mockResolvedValue(OK);
+    await execute(config, t, "s3", target(), new Date(2026, 10, 18, 3, 30, 0));
+    const meta = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          taskRoot(fixture.localRoot, t),
+          "snapshots",
+          "2026-11-18T03-30-00",
+          "meta.json",
+        ),
+        "utf8",
+      ),
+    );
+    expect(meta.shipped).toBeTruthy();
+
+    runMock.mockClear();
+    const second = await execute(config, t, "s3", target(), new Date(2026, 10, 18, 3, 30, 0));
+    expect(second).toMatch(/уже в S3/);
+    expect(runMock.mock.calls.some((call) => call[0][1] === "copyto")).toBe(false);
+  });
+
   it("архив удаляется, даже если загрузка упала", async () => {
-    await execute(config, task("site1-files"), "local", target(), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, task("site1-files"), "local", target(), new Date(2026, 10, 18, 3, 30, 0));
     runMock.mockReset();
     runMock.mockImplementation(async (argv: string[]) => {
       if (argv[0] === "rclone" && argv[1] === "copyto") throw new JobError("сеть");
       return OK;
     });
     await expect(
-      execute(config, task("site1-files"), "s3", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("site1-files"), "s3", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow("сеть");
     const tmp = path.join(fixture.root, "hdd", ".tmp");
     const leftovers = fs.existsSync(tmp) ? fs.readdirSync(tmp) : [];
@@ -506,21 +553,21 @@ describe("s3/files", () => {
   });
 
   it("без keep не трогает удалённое хранилище", async () => {
-    await execute(config, task("site1-files"), "local", target(), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, task("site1-files"), "local", target(), new Date(2026, 10, 18, 3, 30, 0));
     runMock.mockClear();
-    await execute(config, task("site1-files"), "s3", target("daily"), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, task("site1-files"), "s3", target(), new Date(2026, 10, 18, 3, 30, 0));
     expect(runMock.mock.calls.some((call) => call[0][1] === "lsjson")).toBe(false);
   });
 
   it("неподходящий ответ lsjson не ломает загрузку", async () => {
-    await execute(config, task("site1-files"), "local", target(), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, task("site1-files"), "local", target(), new Date(2026, 10, 18, 3, 30, 0));
     runMock.mockReset();
     runMock.mockImplementation(async (argv: string[]) => {
       if (argv[1] === "lsjson") return { stdout: Buffer.from("не json"), stderr: Buffer.alloc(0) };
       return OK;
     });
     await expect(
-      execute(config, task("site1-files"), "s3", target("daily", 1), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("site1-files"), "s3", target({ days: 1 }), new Date(2026, 10, 18, 3, 30, 0)),
     ).resolves.toBeDefined();
   });
 });
@@ -528,38 +575,38 @@ describe("s3/files", () => {
 describe("s3/mysql", () => {
   it("без снимков — ошибка", async () => {
     await expect(
-      execute(config, task("shop-db"), "s3", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("shop-db"), "s3", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/нет локальных снимков/);
   });
 
   it("загружает дамп из последнего снимка", async () => {
     spawnMock.mockImplementation(() => fakeChild("Dump completed\n", 0) as never);
-    await execute(config, task("shop-db"), "local", target(), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, task("shop-db"), "local", target(), new Date(2026, 10, 18, 3, 30, 0));
     runMock.mockClear();
     const result = await execute(
       config,
       task("shop-db"),
       "s3",
-      target("daily", 1),
-      new Date("2026-11-18T03:30:00Z"),
+      target({ days: 1 }),
+      new Date(2026, 10, 18, 3, 30, 0),
     );
-    expect(result).toMatch(/2026-11-18\.sql\.gz/);
+    expect(result).toMatch(/2026-11-18T03-30-00\.sql\.gz/);
     const copy = runMock.mock.calls.find((call) => call[0][1] === "copyto");
     expect(copy?.[0][2]).toMatch(/dump\.sql\.gz$/);
-    expect(copy?.[0][3]).toMatch(/2026-11-18\.sql\.gz$/);
+    expect(copy?.[0][3]).toMatch(/2026-11-18T03-30-00\.sql\.gz$/);
   });
 });
 
 describe("s3/s3 (зеркало в S3)", () => {
   it("без локальных снимков — ошибка", async () => {
     await expect(
-      execute(config, task("site1-mirror"), "s3", target(), new Date("2026-11-18T03:30:00Z")),
+      execute(config, task("site1-mirror"), "s3", target(), new Date(2026, 10, 18, 3, 30, 0)),
     ).rejects.toThrow(/нет локальных снимков/);
   });
 
   it("упаковывает снимок зеркала и загружает архив", async () => {
     const t = task("site1-mirror");
-    await execute(config, t, "local", target("daily", 1), new Date("2026-11-18T03:30:00Z"));
+    await execute(config, t, "local", target({ days: 1 }), new Date(2026, 10, 18, 3, 30, 0));
     runMock.mockReset();
     runMock.mockImplementation(async (argv: string[]) => {
       if (argv[1] === "lsjson") return { stdout: Buffer.from("[]"), stderr: Buffer.alloc(0) };
@@ -570,17 +617,17 @@ describe("s3/s3 (зеркало в S3)", () => {
       config,
       t,
       "s3",
-      target("daily", 1),
-      new Date("2026-11-18T03:30:00Z"),
+      target({ days: 1 }),
+      new Date(2026, 10, 18, 3, 30, 0),
     );
-    expect(result).toMatch(/2026-11-18\.tar\.gz из снимка daily\/2026-11-18/);
+    expect(result).toMatch(/2026-11-18T03-30-00\.tar\.gz из снимка 2026-11-18T03-30-00/);
 
     const packing = runMock.mock.calls.find((call) => call[0][0] === "tar");
     expect(packing?.[0]).toContain("tar");
     expect(packing?.[0]).toContain("-C");
 
     const copy = runMock.mock.calls.find((call) => call[0][1] === "copyto");
-    expect(copy?.[0][3]).toMatch(/2026-11-18\.tar\.gz$/);
+    expect(copy?.[0][3]).toMatch(/2026-11-18T03-30-00\.tar\.gz$/);
   });
 });
 

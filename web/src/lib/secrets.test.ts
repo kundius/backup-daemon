@@ -1,21 +1,21 @@
 import { describe, expect, it } from "vitest";
 
 import type { SecretsResponse } from "./api";
-import { secretIsSet, taskPasswordName, taskS3SecretName } from "./secrets";
+import { secretIsSet, sourceS3SecretName, taskPasswordName } from "./secrets";
 
 describe("имена переменных", () => {
-  it("пароль MySQL из имени задачи", () => {
-    expect(taskPasswordName("site1-db")).toBe("SITE1_DB_PWD");
-    expect(taskPasswordName("  Магазин 2 ")).toBe("2_PWD");
+  it("пароль базы из проекта и задачи", () => {
+    expect(taskPasswordName("site1", "db")).toBe("SITE1_DB_PWD");
+    expect(taskPasswordName("  Магазин 2 ", "db")).toBe("2_DB_PWD");
   });
 
-  it("пустое имя задачи не даёт пустую переменную", () => {
-    expect(taskPasswordName("---")).toBe("TASK_PWD");
+  it("пустое имя не даёт пустую переменную", () => {
+    expect(taskPasswordName("---", "---")).toBe("TASK_PWD");
   });
 
-  it("ключи S3-задачи", () => {
-    expect(taskS3SecretName("site1-ru-s3", "key")).toBe("SITE1_RU_S3_KEY");
-    expect(taskS3SecretName("site1-ru-s3", "secret")).toBe("SITE1_RU_S3_SECRET");
+  it("ключи S3-источника", () => {
+    expect(sourceS3SecretName("site1", "s3", "key")).toBe("SITE1_S3_KEY");
+    expect(sourceS3SecretName("site1", "s3", "secret")).toBe("SITE1_S3_SECRET");
   });
 });
 

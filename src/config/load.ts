@@ -5,18 +5,17 @@ import path from "node:path";
 import YAML from "yaml";
 
 import {
-  validateClientsDoc,
+  validateProjectsDoc,
   validateSettingsDoc,
-  validateTasksDoc,
-  type Client,
   type Issue,
+  type Project,
   type Settings,
   type Task,
 } from "../../shared/schemas.ts";
 
 export const PROJECT_DIR = path.resolve(import.meta.dirname, "../..");
 
-export type ConfigFile = "settings" | "clients" | "tasks";
+export type ConfigFile = "settings" | "projects";
 
 export class ConfigError extends Error {
   issues: Issue[];
@@ -35,19 +34,18 @@ export interface FileDoc {
 
 export interface Docs {
   settings: FileDoc;
-  clients: FileDoc;
-  tasks: FileDoc;
+  projects: FileDoc;
 }
 
 export interface LoadedConfig {
   settings: Settings;
-  clients: Record<string, Client>;
+  projects: Record<string, Project>;
+  /** Все задачи из всех проектов, с заполненным `project`. */
   tasks: Task[];
   revisions: Record<ConfigFile, string>;
   raw: {
     settings: unknown;
-    clients: unknown;
-    tasks: unknown;
+    projects: unknown;
   };
 }
 
@@ -94,8 +92,7 @@ function readFileDoc(file: string): FileDoc {
 export function readDocs(configDir: string): Docs {
   return {
     settings: readFileDoc(path.join(configDir, "settings.yaml")),
-    clients: readFileDoc(path.join(configDir, "clients.yaml")),
-    tasks: readFileDoc(path.join(configDir, "tasks.yaml")),
+    projects: readFileDoc(path.join(configDir, "projects.yaml")),
   };
 }
 
@@ -113,26 +110,21 @@ export function buildContext(docs: Docs): LoadedConfig {
   if (!settingsResult.value) fail("settings.yaml", settingsResult.issues);
   const settings = settingsResult.value;
 
-  const clientsResult = validateClientsDoc(docs.clients.raw);
-  if (!clientsResult.value) fail("clients.yaml", clientsResult.issues);
-  const clients = clientsResult.value;
-
-  const tasksResult = validateTasksDoc(docs.tasks.raw, settings, clients);
-  if (!tasksResult.value) fail("tasks.yaml", tasksResult.issues);
+  const projectsResult = validateProjectsDoc(docs.projects.raw, settings);
+  if (!projectsResult.value) fail("projects.yaml", projectsResult.issues);
+  const projects = projectsResult.value;
 
   return {
     settings,
-    clients,
-    tasks: tasksResult.value,
+    projects,
+    tasks: Object.values(projects).flatMap((project) => project.tasks),
     revisions: {
       settings: docs.settings.revision,
-      clients: docs.clients.revision,
-      tasks: docs.tasks.revision,
+      projects: docs.projects.revision,
     },
     raw: {
       settings: docs.settings.raw,
-      clients: docs.clients.raw,
-      tasks: docs.tasks.raw,
+      projects: docs.projects.raw,
     },
   };
 }
@@ -145,13 +137,16 @@ export function requiredEnv(config: LoadedConfig): string[] {
   const names = new Set<string>();
   names.add(config.settings.local_target.root);
   if (config.settings.tmp_dir) names.add(config.settings.tmp_dir);
+  for (const project of Object.values(config.projects)) {
+    for (const source of Object.values(project.sources)) {
+      if (source.type !== "s3") continue;
+      names.add(source.access_key_env);
+      names.add(source.secret_key_env);
+    }
+  }
   for (const task of config.tasks) {
     if (task.mysql) names.add(task.mysql.password_env);
     if (task.postgres) names.add(task.postgres.password_env);
-    if (task.source) {
-      names.add(task.source.access_key_env);
-      names.add(task.source.secret_key_env);
-    }
   }
   if (config.settings.s3_target) {
     const target = config.settings.s3_target;
