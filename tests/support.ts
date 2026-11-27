@@ -46,27 +46,6 @@ projects:
           at: "03:30"
 `;
 
-/** Старый формат для проверки миграции. */
-export const OLD_CLIENTS = `
-clients:
-  site1:
-    type: ssh
-    host: site1.example.com
-    user: u1
-    ssh_key: ~/.ssh/key
-`;
-
-export const OLD_TASKS = `
-tasks:
-  - name: site1-files
-    type: files
-    client: site1
-    path: /home/u1/site1
-    local:
-      every: 1d
-      at: "03:30"
-`;
-
 /** Каталог для временных файлов тестов, заведомо лежащий на корневом томе. */
 export function rootFsBase(): string {
   const rootDev = fs.statSync("/").dev;

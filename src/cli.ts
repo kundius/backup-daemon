@@ -6,7 +6,6 @@ import { ConfigError, PROJECT_DIR, loadContext, stateDirOf } from "./config/load
 import { initSecrets } from "./config/secrets.ts";
 import { ConfigStore } from "./config/store.ts";
 import { checkAll } from "./engine/check.ts";
-import { migrateProjects } from "./migrate.ts";
 import { assertLocalRoot } from "./engine/paths.ts";
 import { Scheduler, type Side } from "./engine/scheduler.ts";
 import { State } from "./engine/state.ts";
@@ -23,14 +22,12 @@ const HELP = `Использование: node src/main.ts <команда> [о�
   status             состояние всех задач
   run                выполнить задачи сейчас
   daemon             работать по расписанию и отдавать веб-интерфейс
-  migrate-projects   перенести clients.yaml и tasks.yaml в projects.yaml
 
 Опции:
   --config-dir <путь>   каталог конфигов (по умолчанию config)
   --task <имя>          только одна задача (или проект/задача)
   --project <имя>       только один проект
   --side local|s3       только одна сторона
-  --dry-run             для migrate-projects: только показать план
   -h, --help
 `;
 
@@ -82,7 +79,6 @@ export async function main(argv: string[]): Promise<number> {
         task: { type: "string" },
         project: { type: "string" },
         side: { type: "string" },
-        "dry-run": { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -96,7 +92,7 @@ export async function main(argv: string[]): Promise<number> {
     console.log(HELP);
     return 0;
   }
-  if (!["check", "status", "run", "daemon", "migrate-projects"].includes(command)) {
+  if (!["check", "status", "run", "daemon"].includes(command)) {
     console.error(`Неизвестная команда: ${command}\n`);
     console.log(HELP);
     return 2;
@@ -105,22 +101,6 @@ export async function main(argv: string[]): Promise<number> {
   const configDir = path.resolve(
     parsed.values["config-dir"] ?? path.join(PROJECT_DIR, "config"),
   );
-
-  if (command === "migrate-projects") {
-    try {
-      const lines = migrateProjects({
-        configDir,
-        dryRun: Boolean(parsed.values["dry-run"]),
-      });
-      for (const line of lines) console.log(line);
-      if (parsed.values["dry-run"]) console.log("\nЭто план. Повторите без --dry-run.");
-      return 0;
-    } catch (error) {
-      if (error instanceof ConfigError) printIssues(error);
-      else console.error((error as Error).message);
-      return 2;
-    }
-  }
 
   let config;
   try {
