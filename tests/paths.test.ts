@@ -20,10 +20,10 @@ describe("раскладка снимков по проектам", () => {
   it("кладёт задачу в каталог проекта", () => {
     expect(
       taskRoot("/mnt/hdd", {
-        project: "site1-ru",
+        project: "site1",
         name: "db",
       }),
-    ).toBe("/mnt/hdd/site1-ru/db");
+    ).toBe("/mnt/hdd/site1/db");
   });
 
   it("разделяет одинаковые имена задач разных проектов", () => {
