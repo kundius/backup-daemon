@@ -207,7 +207,7 @@ export function TasksPage() {
         subtitle="Что бекапить, куда и по какому расписанию. Задачи сгруппированы по проектам."
         actions={
           <Button asChild>
-            <Link to="/projects">
+            <Link to="/tasks/new">
               <Plus /> Добавить задачу
             </Link>
           </Button>

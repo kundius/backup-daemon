@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Save } from "lucide-react";
 import { toast } from "sonner";
 
@@ -28,8 +28,8 @@ import {
   plural,
   retentionSpan,
 } from "@/lib/format";
-import { useProjects, useSaveProjects, useSettings } from "@/lib/queries";
-import { taskPasswordName } from "@/lib/secrets";
+import { useProjects, useSaveProjects, useSecrets, useSettings } from "@/lib/queries";
+import { secretIsSet, taskPasswordName } from "@/lib/secrets";
 
 const RETENTION_FIELDS: Array<{ key: RetentionKey; label: string }> = [
   { key: "last", label: "Последних" },
@@ -46,14 +46,14 @@ function firstSource(sources: Record<string, Source>, type: "ssh" | "s3"): strin
 
 function blankTask(
   project: string,
-  projectData: Project,
+  projectData: Project | undefined,
   defaults: Retention,
 ): Task {
   return {
     project,
     name: "",
     type: "files",
-    source: firstSource(projectData.sources, "ssh"),
+    source: projectData ? firstSource(projectData.sources, "ssh") : "",
     enabled: true,
     path: "",
     exclude: [],
@@ -70,6 +70,8 @@ function validateDraft(
 ): Issue[] {
   const issues: Issue[] = [];
   const push = (path: string, message: string) => issues.push({ path, message });
+
+  if (!draft.project) push("project", "выберите проект");
 
   if (!draft.name.trim()) push("name", "укажите имя");
   else if (!/^[A-Za-z0-9_-]+$/.test(draft.name))
@@ -284,39 +286,50 @@ function SideEditor({
 }
 
 export function TaskEditorPage() {
-  const { project = "", name = "" } = useParams();
+  const { project: routeProject = "", name = "" } = useParams();
+  const [searchParams] = useSearchParams();
+  const queryProject = searchParams.get("project") ?? "";
   const editing = Boolean(name);
   const navigate = useNavigate();
   const projectsQuery = useProjects();
   const settingsQuery = useSettings();
+  const secretsQuery = useSecrets();
   const save = useSaveProjects();
 
   const [draft, setDraft] = useState<Task | null>(null);
   const [serverIssues, setServerIssues] = useState<Issue[]>([]);
   const [excludeText, setExcludeText] = useState("");
+  const [password, setPassword] = useState("");
 
+  const draftProject = draft?.project ?? routeProject;
   const projectData = projectsQuery.data?.projects.find(
-    (item) => item.name === project,
+    (item) => item.name === draftProject,
   );
 
   useEffect(() => {
-    if (draft || !projectsQuery.data || !projectData) return;
+    if (draft || !projectsQuery.data) return;
     if (editing) {
-      const found = projectData.tasks.find((task) => task.name === name);
+      const found = projectsQuery.data.projects
+        .find((item) => item.name === routeProject)
+        ?.tasks.find((task) => task.name === name);
       if (found) {
         setDraft(structuredClone(found));
         setExcludeText(found.exclude.join("\n"));
       }
-    } else {
-      setDraft(
-        blankTask(
-          project,
-          projectData,
-          settingsQuery.data?.retention_defaults ?? DEFAULT_RETENTION,
-        ),
-      );
+      return;
     }
-  }, [draft, editing, name, project, projectData, projectsQuery.data, settingsQuery.data]);
+    const initial =
+      projectsQuery.data.projects.find((item) => item.name === queryProject) ??
+      projectsQuery.data.projects[0];
+    if (!initial) return;
+    setDraft(
+      blankTask(
+        initial.name,
+        initial,
+        settingsQuery.data?.retention_defaults ?? DEFAULT_RETENTION,
+      ),
+    );
+  }, [draft, editing, name, routeProject, queryProject, projectsQuery.data, settingsQuery.data]);
 
   const index = useMemo(() => {
     if (!projectData) return -1;
@@ -332,7 +345,7 @@ export function TaskEditorPage() {
 
   const isDb = draft?.type === "mysql" || draft?.type === "postgres";
   const dbKey = draft?.type === "postgres" ? "postgres" : "mysql";
-  const autoPassword = taskPasswordName(project, draft?.name ?? "");
+  const autoPassword = taskPasswordName(draftProject, draft?.name ?? "");
 
   const normalized = useMemo(() => {
     if (!draft) return null;
@@ -352,14 +365,14 @@ export function TaskEditorPage() {
   const candidate = useMemo(() => {
     if (!projectsQuery.data || !normalized || !projectData || index < 0) return null;
     const projects: Project[] = projectsQuery.data.projects.map((item) => {
-      if (item.name !== project) return item;
+      if (item.name !== draftProject) return item;
       const tasks = [...item.tasks];
       if (editing) tasks[index] = normalized;
       else tasks.push(normalized);
       return { ...item, tasks };
     });
     return toDoc(projects);
-  }, [projectsQuery.data, normalized, projectData, index, editing, project]);
+  }, [projectsQuery.data, normalized, projectData, index, editing, draftProject]);
 
   const localIssues = useMemo(
     () =>
@@ -377,7 +390,7 @@ export function TaskEditorPage() {
     const timer = setTimeout(async () => {
       try {
         const result = await api.validate("projects", { projects: candidate });
-        if (active) setServerIssues(mapIssues(result.issues, project, index));
+        if (active) setServerIssues(mapIssues(result.issues, draftProject, index));
       } catch {
         // сервер недоступен — остаются локальные проверки
       }
@@ -396,7 +409,21 @@ export function TaskEditorPage() {
   );
   const error = (path: string) => issues.find((issue) => issue.path === path)?.message;
 
-  if (projectsQuery.data && !projectData) {
+  if (projectsQuery.data && !editing && projectsQuery.data.projects.length === 0) {
+    return (
+      <EmptyState
+        title="Сначала создайте проект"
+        description="Задача создаётся внутри проекта: у проекта есть источники и задачи."
+        action={
+          <Button asChild>
+            <Link to="/projects/new">Добавить проект</Link>
+          </Button>
+        }
+      />
+    );
+  }
+
+  if (editing && projectsQuery.data && !projectData) {
     return (
       <EmptyState
         title="Проект не найден"
@@ -424,7 +451,13 @@ export function TaskEditorPage() {
     );
   }
 
-  if (!draft || !projectsQuery.data || !settingsQuery.data || !projectData) {
+  if (
+    !draft ||
+    !projectsQuery.data ||
+    !settingsQuery.data ||
+    !secretsQuery.data ||
+    !projectData
+  ) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-14 w-1/2" />
@@ -435,11 +468,41 @@ export function TaskEditorPage() {
 
   const defaults = settingsQuery.data.retention_defaults;
   const db = draft[dbKey];
+  const passwordName = db?.password_env || autoPassword;
+  const passwordSet = secretIsSet(secretsQuery.data, passwordName);
   const dbLabel = draft.type === "postgres" ? "PostgreSQL" : "MySQL";
   const expectedType = draft.type === "s3" ? "s3" : "ssh";
   const sourceOptions = Object.entries(projectData.sources).filter(
     ([, source]) => source.type === expectedType,
   );
+
+  const changeProject = (value: string) => {
+    const next = projectsQuery.data.projects.find((item) => item.name === value);
+    if (!next) return;
+    const wanted = draft.type === "s3" ? "s3" : "ssh";
+    const current = next.sources[draft.source];
+    const source =
+      current?.type === wanted ? draft.source : firstSource(next.sources, wanted);
+    const key = draft.type === "postgres" ? "postgres" : "mysql";
+    const database = draft[key];
+    const nextDb = database
+      ? {
+          ...database,
+          password_env:
+            !database.password_env ||
+            database.password_env === taskPasswordName(draftProject, draft.name)
+              ? taskPasswordName(value, draft.name)
+              : database.password_env,
+        }
+      : undefined;
+    setDraft({
+      ...draft,
+      project: value,
+      source,
+      ...(nextDb ? { [key]: nextDb } : {}),
+    });
+    setServerIssues([]);
+  };
 
   const changeType = (type: Task["type"]) => {
     const wanted = type === "s3" ? "s3" : "ssh";
@@ -460,7 +523,7 @@ export function TaskEditorPage() {
               host: "localhost",
               user: "",
               database: "",
-              password_env: taskPasswordName(project, draft.name),
+              password_env: taskPasswordName(draftProject, draft.name),
             },
           }
         : {}),
@@ -470,19 +533,24 @@ export function TaskEditorPage() {
   const onSubmit = async () => {
     if (!candidate) return;
     try {
+      const changes: Record<string, string> = {};
+      if (isDb && password.trim()) changes[passwordName] = password.trim();
       const result = await save.mutateAsync({
         projects: candidate as never,
         revision: projectsQuery.data.revisions.projects,
+        secrets: changes,
+        secretsRevision: secretsQuery.data.revision,
       });
       if (result.ok) {
+        setPassword("");
         toast.success(editing ? "Задача сохранена" : "Задача добавлена");
-        navigate(`/tasks/${encodeURIComponent(project)}/${encodeURIComponent(draft.name)}`);
+        navigate(`/tasks/${encodeURIComponent(draftProject)}/${encodeURIComponent(draft.name)}`);
       } else if (result.conflict) {
         toast.error("Файл изменён на диске", {
           description: "Нажмите «Перечитать конфиг» в верхней панели и попробуйте снова.",
         });
       } else {
-        setServerIssues(mapIssues(result.issues ?? [], project, index));
+        setServerIssues(mapIssues(result.issues ?? [], draftProject, index));
         toast.error("Проверьте поля формы");
       }
     } catch (caught) {
@@ -495,7 +563,7 @@ export function TaskEditorPage() {
           return;
         }
         if (payload?.issues?.length) {
-          setServerIssues(mapIssues(payload.issues, project, index));
+          setServerIssues(mapIssues(payload.issues, draftProject, index));
           toast.error("Проверьте поля формы");
           return;
         }
@@ -505,14 +573,14 @@ export function TaskEditorPage() {
   };
 
   const backTo = editing
-    ? `/tasks/${encodeURIComponent(project)}/${encodeURIComponent(draft.name)}`
+    ? `/tasks/${encodeURIComponent(draftProject)}/${encodeURIComponent(draft.name)}`
     : "/tasks";
 
   return (
     <div className="space-y-5">
       <PageHeader
         title={editing ? `Задача ${draft.name}` : "Новая задача"}
-        subtitle={`Проект ${project}. Изменения сохраняются в projects.yaml и сразу попадают в расписание.`}
+        subtitle={`Проект ${draftProject}. Изменения сохраняются в projects.yaml и сразу попадают в расписание.`}
         actions={
           <Button asChild variant="ghost">
             <Link to={backTo}>
@@ -527,6 +595,32 @@ export function TaskEditorPage() {
           <Card className="p-5">
             <SectionLabel>Основное</SectionLabel>
             <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label="Проект"
+                error={error("project")}
+                hint={editing ? "проект менять нельзя" : undefined}
+              >
+                <Select
+                  disabled={editing}
+                  items={projectsQuery.data.projects.map((item) => ({
+                    value: item.name,
+                    label: item.name,
+                  }))}
+                  value={draft.project}
+                  onValueChange={(value) => changeProject(value ?? "")}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Выберите проект" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {projectsQuery.data.projects.map((item) => (
+                      <SelectItem key={item.name} value={item.name}>
+                        {item.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
               <Field
                 label="Имя"
                 error={error("name")}
@@ -544,10 +638,10 @@ export function TaskEditorPage() {
                       [key]:
                         draft[key] &&
                         (!draft[key].password_env ||
-                          draft[key].password_env === taskPasswordName(project, draft.name))
+                          draft[key].password_env === taskPasswordName(draftProject, draft.name))
                           ? {
                               ...draft[key],
-                              password_env: taskPasswordName(project, value),
+                              password_env: taskPasswordName(draftProject, value),
                             }
                           : draft[key],
                     });
@@ -555,8 +649,13 @@ export function TaskEditorPage() {
                   placeholder="files"
                 />
               </Field>
-              <Field label="Тип" error={error("type")}>
+              <Field
+                label="Тип"
+                error={error("type")}
+                hint={editing ? "тип менять нельзя" : undefined}
+              >
                 <Select
+                  disabled={editing}
                   items={[
                     { value: "files", label: "Файлы" },
                     { value: "mysql", label: "MySQL" },
@@ -580,9 +679,16 @@ export function TaskEditorPage() {
               <Field
                 label="Источник"
                 error={error("source")}
-                hint={sourceOptions.length ? undefined : `нет источников типа ${expectedType}`}
+                hint={
+                  editing
+                    ? "источник менять нельзя"
+                    : sourceOptions.length
+                      ? undefined
+                      : `нет источников типа ${expectedType}`
+                }
               >
                 <Select
+                  disabled={editing}
                   items={sourceOptions.map(([key]) => ({ value: key, label: key }))}
                   value={draft.source}
                   onValueChange={(value) => setDraft({ ...draft, source: value ?? "" })}
@@ -671,22 +777,17 @@ export function TaskEditorPage() {
                   />
                 </Field>
                 <Field
-                  label="Пароль (имя переменной)"
-                  error={error(`${dbKey}.password_env`)}
-                  hint="значение задаётся в настройках"
+                  label={`Пароль ${dbLabel}`}
+                  error={error(`${dbKey}.password`)}
+                  hint={`${passwordName} · ${passwordSet ? "задана" : "не задана"}`}
+                  className="sm:col-span-2"
                 >
                   <Input
-                    value={db?.password_env ?? ""}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        [dbKey]: {
-                          ...(db ?? { host: "localhost", user: "", database: "", password_env: "" }),
-                          password_env: event.target.value,
-                        },
-                      })
-                    }
-                    placeholder={autoPassword}
+                    type="password"
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    placeholder={passwordSet ? "•••••••• (задана, оставьте пустым)" : "не задана"}
                   />
                 </Field>
               </div>

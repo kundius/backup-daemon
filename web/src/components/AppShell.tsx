@@ -29,13 +29,8 @@ const NAV = [
     label: "Обзор",
     items: [
       { to: "/", title: "Дашборд", icon: LayoutDashboard, end: true },
-      { to: "/tasks", title: "Задачи", icon: ListChecks },
-    ],
-  },
-  {
-    label: "Управление",
-    items: [
       { to: "/projects", title: "Проекты", icon: Server },
+      { to: "/tasks", title: "Задачи", icon: ListChecks },
       { to: "/logs", title: "Логи", icon: ScrollText },
     ],
   },
