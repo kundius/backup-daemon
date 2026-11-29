@@ -42,7 +42,7 @@ sudo touch /mnt/data/.backup-root
 
 | Опция | Действует | Описание |
 |---|---|---|
-| `--config-dir <путь>` | все команды | Каталог с `settings.yaml` и `projects.yaml`. По умолчанию `config/` в проекте |
+| `--config-dir <путь>` | все команды | Каталог с `settings.yaml` и `projects.yaml` (образцы — `config/*.example.yaml`). По умолчанию `config/` в проекте |
 | `--task <имя>` | только `run` | Одна задача |
 | `--side local\|s3` | только `run` | Одна сторона |
 | `-h`, `--help` | все | Справка |

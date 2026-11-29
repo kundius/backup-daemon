@@ -3,3 +3,7 @@ web/dist/
 state/
 coverage/
 .env
+
+# Рабочие конфиги: хосты, пользователи и бакеты клиентов. В git — только образцы.
+config/*.yaml
+!config/*.example.yaml

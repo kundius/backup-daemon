@@ -16,7 +16,7 @@ const keygen = sshKeygenAvailable();
 
 describe("имена ключей", () => {
   it("делает имя из имени клиента", () => {
-    expect(suggestKeyName("u12345", "abcd1234")).toBe("u12345");
+    expect(suggestKeyName("site1", "abcd1234")).toBe("site1");
     expect(suggestKeyName("Site 2 Host", "abcd1234")).toBe("site-2-host");
   });
 

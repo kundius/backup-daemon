@@ -88,6 +88,18 @@ describe("конфиг", () => {
     expect(ctx.tasks[0].s3?.retention.weeks).toBe(2);
   });
 
+  it("подсказывает образец, если рабочего файла нет", () => {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), "backup-config-empty-"));
+    fs.writeFileSync(path.join(empty, "settings.example.yaml"), settings);
+    try {
+      expect(() => loadContext(empty)).toThrow(
+        /нет файла .*settings\.yaml \(скопируйте .*settings\.example\.yaml\)/,
+      );
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
   it("принимает старый формат частот и превращает его в одну ленту", () => {
     write({
       projects: `

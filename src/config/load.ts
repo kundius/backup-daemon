@@ -69,7 +69,11 @@ export function stateDirOf(settings: Settings): string {
 
 function readFileDoc(file: string): FileDoc {
   if (!fs.existsSync(file)) {
-    throw new ConfigError(`нет файла ${path.relative(PROJECT_DIR, file)}`);
+    const example = file.replace(/\.yaml$/, ".example.yaml");
+    const hint = fs.existsSync(example)
+      ? ` (скопируйте ${path.relative(PROJECT_DIR, example)})`
+      : "";
+    throw new ConfigError(`нет файла ${path.relative(PROJECT_DIR, file)}${hint}`);
   }
   const buffer = fs.readFileSync(file);
   const revision = createHash("sha256").update(buffer).digest("hex").slice(0, 16);

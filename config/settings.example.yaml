@@ -1,0 +1,61 @@
+# Образец общих настроек. Скопируйте в config/settings.yaml и поправьте под себя:
+#   cp config/settings.example.yaml config/settings.yaml
+# Рабочий settings.yaml в git не попадает: там локальные пути.
+# Значения частот и расписание задач задаются в projects.yaml.
+
+# Временные архивы tar.gz перед загрузкой в S3. Нужно место под самый большой снимок.
+tmp_dir: TARGET_LOCAL_TMP
+
+# Состояние, логи и история конфигов. По умолчанию state/ в каталоге проекта.
+# state_dir: /home/user/backups/state
+
+# Лимит сети на все задачи вместе, Мбит/с (загрузка и скачивание).
+bandwidth_limit_mbit: 15
+
+# Сколько сетевых задач выполнять одновременно. Для одного канала лучше 1.
+max_parallel: 1
+
+# Защита от пустого источника: если зеркало хочет удалить больше файлов, задача останавливается.
+max_delete: 200
+
+# Повторы при ошибке: через сколько минут и сколько попыток, потом уведомление.
+retry_minutes: 60
+max_attempts: 3
+
+# Если успешной копии нет дольше периода + этот запас, придёт уведомление.
+stale_grace_hours: 12
+
+# Сколько копий хранить по умолчанию. Можно переопределить через retention в задаче.
+# last — сколько самых новых не прореживать; hours/days/weeks/months/quarters —
+# по одному новейшему снимку за каждый период. 0 отключает правило.
+retention_defaults:
+  last: 0
+  hours: 0
+  days: 7
+  weeks: 4
+  months: 12
+  quarters: 8
+
+# Локальный диск (HDD) для снимков. Должен поддерживать hardlink (ext4 и т.п.) и быть
+# смонтированным до запуска: run и daemon откажутся работать на каталоге корневой ФС.
+local_target:
+  root: TARGET_LOCAL_ROOT
+
+# Ваше холодное S3, куда загружаются копии. Значения — в .env по именам переменных.
+s3_target:
+  endpoint_env: TARGET_S3_ENDPOINT
+  bucket_env: TARGET_S3_BUCKET
+  region_env: TARGET_S3_REGION
+  access_key_env: TARGET_S3_KEY
+  secret_key_env: TARGET_S3_SECRET
+
+# Веб-интерфейс. Слушает только localhost.
+web:
+  enabled: true
+  host: 127.0.0.1
+  port: 8787
+
+# Уведомления в Telegram (необязательно, можно удалить блок).
+telegram:
+  token_env: TG_BOT_TOKEN
+  chat_id: "123456789"

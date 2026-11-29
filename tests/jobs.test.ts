@@ -40,7 +40,7 @@ describe("пути в S3", () => {
 
   it("группирует объекты по проекту и задаче", () => {
     expect(
-      targetRemote(config(), "u12345", "site1-ru-files", "2026-11-01T03-00-00.tar.gz"),
-    ).toBe(":s3:b/u12345/site1-ru-files/2026-11-01T03-00-00.tar.gz");
+      targetRemote(config(), "u12345", "site1-files", "2026-11-01T03-00-00.tar.gz"),
+    ).toBe(":s3:b/u12345/site1-files/2026-11-01T03-00-00.tar.gz");
   });
 });

@@ -1,0 +1,68 @@
+# Образец проектов. Скопируйте в config/projects.yaml и замените демо-данные своими:
+#   cp config/projects.example.yaml config/projects.yaml
+# Рабочий projects.yaml в git не попадает: там хосты, пользователи, базы и бакеты клиентов.
+# Пароли и ключи не пишутся в YAML — только имена переменных из .env.
+
+projects:
+  site1:
+    sources:
+      vps:
+        type: ssh
+        host: site1.example.com
+        port: 22
+        user: u12345
+        ssh_key: ~/.ssh/backups/site1
+      s3:
+        type: s3
+        endpoint: https://s3.example.com
+        region: ru-1a
+        bucket: site1-media
+        access_key_env: SITE1_S3_KEY
+        secret_key_env: SITE1_S3_SECRET
+
+    tasks:
+      - name: files
+        type: files
+        source: vps
+        enabled: true
+        path: /home/u12345/site1
+        exclude:
+          - node_modules/
+          - cache/
+        local:
+          every: 1d
+          at: "03:30"
+          retention: {last: 0, hours: 0, days: 7, weeks: 4, months: 12, quarters: 8}
+        s3:
+          every: 1w
+          at: "sun 06:00"
+          retention: {last: 0, hours: 0, days: 0, weeks: 8, months: 12, quarters: 8}
+
+      - name: db
+        type: mysql
+        source: vps
+        mysql:
+          host: localhost
+          user: u12345_bkp
+          database: u12345_site1
+          password_env: SITE1_DB_PWD
+        local:
+          every: 6h
+          at: "00:00"
+          retention: {last: 8, hours: 0, days: 7, weeks: 4, months: 12, quarters: 8}
+        s3:
+          every: 1w
+          at: "sun 05:00"
+          retention: {weeks: 8, months: 12, quarters: 8}
+
+      - name: media
+        type: s3
+        source: s3
+        local:
+          every: 1w
+          at: "sat 01:00"
+          retention: {weeks: 4, months: 12, quarters: 8}
+        s3:
+          every: 1mo
+          at: "1 03:00"
+          retention: {months: 24, quarters: 8}
