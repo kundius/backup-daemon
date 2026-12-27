@@ -40,7 +40,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 vi.mock("../src/engine/transport.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/engine/transport.ts")>();
-  return { ...actual, runAsync: vi.fn() };
+  return { ...actual, runAsync: vi.fn(), ensureSshTooling: vi.fn() };
 });
 
 const { spawn } = await import("node:child_process");
@@ -274,6 +274,36 @@ describe("local/files", () => {
       { progress: (step) => steps.push(step) },
     );
     expect(steps).toEqual(["rsync"]);
+  });
+});
+
+describe("вход по паролю SSH", () => {
+  function passwordConfig(): LoadedConfig {
+    fixture.write(
+      "projects",
+      PROJECTS.replace("ssh_key: ~/.ssh/key", "password_env: SSH_PWD"),
+    );
+    return loadContext(fixture.configDir);
+  }
+
+  it("передаёт SSHPASS в env rsync, а не в аргументы", async () => {
+    const loaded = passwordConfig();
+    const t = loaded.tasks.find((item) => item.name === "site1-files")!;
+    await execute(loaded, t, "local", target({ days: 2 }), new Date(2026, 10, 18, 3, 30, 0));
+    const [argv, options] = runMock.mock.calls[0];
+    expect(argv.some((arg) => arg.startsWith("sshpass -e ssh"))).toBe(true);
+    expect(argv.join(" ")).not.toContain("значение-SSH_PWD");
+    expect(options?.env?.SSHPASS).toBe("значение-SSH_PWD");
+  });
+
+  it("передаёт SSHPASS в env ssh при дампе", async () => {
+    const loaded = passwordConfig();
+    spawnMock.mockImplementation(() => fakeChild("-- Dump completed\n", 0) as never);
+    const t = loaded.tasks.find((item) => item.name === "shop-db")!;
+    await execute(loaded, t, "local", target({ days: 1 }), new Date(2026, 10, 18, 3, 30, 0));
+    expect(spawnMock.mock.calls[0][0]).toBe("sshpass");
+    const options = spawnMock.mock.calls[0][2] as { env?: NodeJS.ProcessEnv };
+    expect(options.env?.SSHPASS).toBe("значение-SSH_PWD");
   });
 });
 

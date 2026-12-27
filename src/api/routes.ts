@@ -67,8 +67,11 @@ export function secretUsage(config: LoadedConfig): Map<string, string[]> {
   }
   for (const project of Object.values(config.projects)) {
     for (const [name, source] of Object.entries(project.sources)) {
-      if (source.type !== "s3") continue;
       const who = `источник ${project.name}/${name}`;
+      if (source.type !== "s3") {
+        addUsage(map, source.password_env, who);
+        continue;
+      }
       addUsage(map, source.access_key_env, who);
       addUsage(map, source.secret_key_env, who);
     }

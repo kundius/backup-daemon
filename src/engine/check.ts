@@ -18,7 +18,14 @@ import {
   sourceRemote,
   targetRemote,
 } from "./jobs.ts";
-import { JobError, runAsync, shellQuote, sshArgv } from "./transport.ts";
+import {
+  JobError,
+  ensureSshTooling,
+  runAsync,
+  shellQuote,
+  sshArgv,
+  sshEnv,
+} from "./transport.ts";
 
 export interface CheckItem {
   label: string;
@@ -98,7 +105,8 @@ export async function checkSource(
   }
 
   try {
-    await runAsync(sshArgv(source, "true"));
+    ensureSshTooling(source);
+    await runAsync(sshArgv(source, "true"), { env: sshEnv(source) });
     items.push({
       label: `${label}: SSH`,
       ok: true,
@@ -116,7 +124,9 @@ export async function checkSource(
   const tools = sourceTools(tasks);
   try {
     const script = `for t in ${tools.join(" ")}; do command -v $t >/dev/null 2>&1 || echo missing:$t; done`;
-    const result = await runAsync(sshArgv(source, script));
+    const result = await runAsync(sshArgv(source, script), {
+      env: sshEnv(source),
+    });
     const missing = result.stdout
       .toString("utf8")
       .split("\n")
@@ -143,6 +153,7 @@ export async function checkSource(
       const remote = shellQuote([...MYSQL_CHECK, task.mysql.database]);
       const result = await runAsync(sshArgv(source, remote), {
         input: mysqlDefaultsFile(task.mysql),
+        env: sshEnv(source),
       });
       const ok = result.stdout.toString("utf8").trim() === "1";
       items.push({
@@ -167,6 +178,7 @@ export async function checkSource(
       const remote = postgresRemote([...PG_CHECK, ...postgresConnection(task.postgres)]);
       const result = await runAsync(sshArgv(source, remote), {
         input: postgresStdin(task.postgres),
+        env: sshEnv(source),
       });
       const ok = result.stdout.toString("utf8").trim() === "1";
       items.push({

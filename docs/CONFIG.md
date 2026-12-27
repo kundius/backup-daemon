@@ -152,11 +152,24 @@ projects:
 | `sources` | Словарь источников проекта. Имена — латиница, цифры, `-` и `_` |
 | `tasks` | Задачи проекта |
 
-Источник `ssh`: `host`, `port` (по умолчанию 22), `user`, `ssh_key`. Используется задачами `files`, `mysql` и `postgres`.
+Источник `ssh`: `host`, `port` (по умолчанию 22), `user` и одно из двух — `ssh_key` или `password_env`. Используется задачами `files`, `mysql` и `postgres`.
 
 Источник `s3`: `endpoint`, `region`, `provider`, `bucket`, `access_key_env`, `secret_key_env`. Используется задачей `s3`. У каждого бакета свои ключи, поэтому бакет описывается в источнике.
 
-Поле `ssh_key` — путь к приватному ключу без парольной фразы. В форме проекта его можно не вписывать вручную: кнопки «Выбрать» и «Создать» рядом с полем показывают ключи из `~/.ssh/backups` и создают новый `ed25519`.
+`ssh_key` — путь к приватному ключу без парольной фразы. Если ключа нет, укажите `password_env` с именем переменной из `.env` — тогда ssh и rsync подключаются по паролю через `sshpass`. Задать можно только одно из двух полей.
+
+В форме проекта `ssh_key` можно не вписывать вручную: кнопки «Выбрать» и «Создать» рядом с полем показывают ключи из `~/.ssh/backups` и создают новый `ed25519`. Переключатель «Ключ SSH / Пароль» меняет способ входа, пароль сохраняется в `.env`.
+
+```yaml
+      vps:
+        type: ssh
+        host: site1.example.com
+        port: 22
+        user: u12345
+        password_env: SITE1_VPS_SSH_PWD
+```
+
+Для входа по паролю на машине с демоном нужен `sshpass`. Пароль передаётся процессу через переменную окружения `SSHPASS`, а не через аргументы командной строки.
 
 Ключи доступа и пароли не пишутся в YAML: только имена переменных окружения из `.env`.
 
@@ -280,6 +293,7 @@ retention_defaults:
 |---|---|
 | Задача MySQL | `mysql.password_env` |
 | Задача PostgreSQL | `postgres.password_env` |
+| Источник SSH | `sources.<имя>.password_env` — если вход по паролю |
 | Источник S3 | `sources.<имя>.access_key_env`, `secret_key_env` |
 | `settings.yaml` | `local_target.root`, `tmp_dir`, `s3_target.endpoint_env`, `bucket_env`, `region_env`, `access_key_env`, `secret_key_env`, `telegram.token_env` |
 
@@ -293,6 +307,7 @@ retention_defaults:
 |---|---|
 | Задача `site1/db` | `SITE1_DB_PWD` |
 | Источник `site1/s3` | `SITE1_S3_KEY`, `SITE1_S3_SECRET` |
+| SSH-пароль `site1/vps` | `SITE1_VPS_SSH_PWD` |
 
 **Вручную.** Откройте `.env`, добавьте строки и перезапустите демон:
 
@@ -307,6 +322,7 @@ TARGET_S3_KEY=ключ
 TARGET_S3_SECRET=секрет
 SITE1_S3_KEY=ключ
 SITE1_S3_SECRET=секрет
+SITE1_VPS_SSH_PWD=пароль
 TG_BOT_TOKEN=токен
 ```
 

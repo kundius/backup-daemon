@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import type { SshSource } from "../../shared/schemas.ts";
+import { sshUsesPassword, type SshSource } from "../../shared/schemas.ts";
 import { expandHome } from "../config/load.ts";
+import { secret } from "../config/secrets.ts";
 
 export class JobError extends Error {
   constructor(message: string) {
@@ -23,15 +24,27 @@ export function shellQuote(args: string[]): string {
 }
 
 export function sshOptions(client: SshSource): string[] {
-  return [
-    "-p",
-    String(client.port ?? 22),
-    "-i",
-    expandHome(client.ssh_key),
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "IdentitiesOnly=yes",
+  const options = ["-p", String(client.port ?? 22)];
+  if (sshUsesPassword(client)) {
+    options.push(
+      "-o",
+      "PubkeyAuthentication=no",
+      "-o",
+      "PreferredAuthentications=password,keyboard-interactive",
+      "-o",
+      "NumberOfPasswordPrompts=1",
+    );
+  } else {
+    options.push(
+      "-i",
+      expandHome(client.ssh_key ?? ""),
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "IdentitiesOnly=yes",
+    );
+  }
+  options.push(
     "-o",
     "StrictHostKeyChecking=accept-new",
     "-o",
@@ -40,12 +53,31 @@ export function sshOptions(client: SshSource): string[] {
     "ServerAliveInterval=30",
     "-o",
     "ServerAliveCountMax=6",
-  ];
+  );
+  return options;
+}
+
+export function sshCommand(client: SshSource): string[] {
+  return sshUsesPassword(client) ? ["sshpass", "-e", "ssh"] : ["ssh"];
+}
+
+/** Пароль для sshpass: env, а не аргументы, чтобы не светить в `ps`. */
+export function sshEnv(client: SshSource): NodeJS.ProcessEnv | undefined {
+  if (!sshUsesPassword(client)) return undefined;
+  return { ...process.env, SSHPASS: secret(client.password_env ?? "") };
+}
+
+export function ensureSshTooling(client: SshSource): void {
+  if (sshUsesPassword(client) && !which("sshpass")) {
+    throw new JobError(
+      "для входа по паролю нужен sshpass (установите пакет sshpass)",
+    );
+  }
 }
 
 export function sshArgv(client: SshSource, remoteCommand: string): string[] {
   return [
-    "ssh",
+    ...sshCommand(client),
     ...sshOptions(client),
     `${client.user}@${client.host}`,
     remoteCommand,
@@ -53,7 +85,7 @@ export function sshArgv(client: SshSource, remoteCommand: string): string[] {
 }
 
 export function rsyncSsh(client: SshSource): string {
-  return shellQuote(["ssh", ...sshOptions(client)]);
+  return shellQuote([...sshCommand(client), ...sshOptions(client)]);
 }
 
 export function kibPerSec(mbit: number | undefined): number | null {

@@ -38,11 +38,13 @@ import {
   JobError,
   Throttle,
   bytesPerSec,
+  ensureSshTooling,
   kibPerSec,
   rsyncSsh,
   runAsync,
   shellQuote,
   sshArgv,
+  sshEnv,
 } from "./transport.ts";
 
 export const MYSQL_DUMP = [
@@ -250,7 +252,8 @@ async function localFiles(
   );
 
   hooks.progress?.("rsync");
-  await runAsync(args, { okCodes: [0, 24] });
+  ensureSshTooling(client);
+  await runAsync(args, { okCodes: [0, 24], env: sshEnv(client) });
   publish(partial, final, {
     kind: "files",
     source: task.path,
@@ -278,8 +281,10 @@ async function streamDump(
   hooks: Hooks,
 ): Promise<{ head: Buffer; tail: Buffer }> {
   const argv = sshArgv(client, remote);
+  ensureSshTooling(client);
   const child = spawn(argv[0], argv.slice(1), {
     stdio: ["pipe", "pipe", "pipe"],
+    env: sshEnv(client),
   });
   child.stdin.on("error", () => undefined);
   child.stdin.end(input);

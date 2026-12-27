@@ -143,9 +143,12 @@ export function requiredEnv(config: LoadedConfig): string[] {
   if (config.settings.tmp_dir) names.add(config.settings.tmp_dir);
   for (const project of Object.values(config.projects)) {
     for (const source of Object.values(project.sources)) {
-      if (source.type !== "s3") continue;
-      names.add(source.access_key_env);
-      names.add(source.secret_key_env);
+      if (source.type === "s3") {
+        names.add(source.access_key_env);
+        names.add(source.secret_key_env);
+      } else if (source.password_env) {
+        names.add(source.password_env);
+      }
     }
   }
   for (const task of config.tasks) {

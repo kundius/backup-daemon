@@ -8,14 +8,22 @@ import {
   JobError,
   Throttle,
   bytesPerSec,
+  ensureSshTooling,
   kibPerSec,
   rsyncSsh,
   runAsync,
   shellQuote,
   sshArgv,
+  sshCommand,
+  sshEnv,
   sshOptions,
   which,
 } from "../src/engine/transport.ts";
+
+vi.mock("../src/config/secrets.ts", () => ({
+  hasSecret: () => true,
+  secret: (name: string) => `значение-${name}`,
+}));
 
 const client: SshSource = {
   type: "ssh",
@@ -23,6 +31,14 @@ const client: SshSource = {
   port: 2222,
   user: "u1",
   ssh_key: "~/.ssh/key",
+};
+
+const passwordClient: SshSource = {
+  type: "ssh",
+  host: "site1.example.com",
+  port: 2222,
+  user: "u1",
+  password_env: "SSH_PWD",
 };
 
 const node = process.execPath;
@@ -67,6 +83,33 @@ describe("ssh-аргументы", () => {
 
   it("rsyncSsh возвращает строку для --rsh", () => {
     expect(rsyncSsh(client).startsWith("ssh -p 2222 -i ")).toBe(true);
+  });
+
+  it("вход по паролю: sshpass без ключа и BatchMode", () => {
+    const options = sshOptions(passwordClient);
+    expect(options.slice(0, 2)).toEqual(["-p", "2222"]);
+    expect(options).not.toContain("-i");
+    expect(options).not.toContain("BatchMode=yes");
+    expect(options).toContain("PubkeyAuthentication=no");
+    expect(options).toContain("PreferredAuthentications=password,keyboard-interactive");
+    expect(sshCommand(passwordClient)).toEqual(["sshpass", "-e", "ssh"]);
+    expect(sshArgv(passwordClient, "true").slice(0, 3)).toEqual(["sshpass", "-e", "ssh"]);
+    expect(rsyncSsh(passwordClient).startsWith("sshpass -e ssh -p 2222")).toBe(true);
+  });
+
+  it("sshEnv отдаёт пароль в SSHPASS и ничего для ключа", () => {
+    expect(sshEnv(passwordClient)?.SSHPASS).toBe("значение-SSH_PWD");
+    expect(sshEnv(client)).toBeUndefined();
+  });
+
+  it("без sshpass парольный вход падает с подсказкой", () => {
+    vi.stubEnv("PATH", "");
+    try {
+      expect(() => ensureSshTooling(passwordClient)).toThrow(/sshpass/);
+      expect(() => ensureSshTooling(client)).not.toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

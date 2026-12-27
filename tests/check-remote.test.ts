@@ -14,7 +14,7 @@ vi.mock("../src/config/secrets.ts", () => ({
 
 vi.mock("../src/engine/transport.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/engine/transport.ts")>();
-  return { ...actual, runAsync: vi.fn() };
+  return { ...actual, runAsync: vi.fn(), ensureSshTooling: vi.fn() };
 });
 
 const PROJECTS = `
@@ -158,6 +158,20 @@ describe("checkSource: SSH и MySQL", () => {
       { label: "site1/vps: SSH", ok: false, detail: "Permission denied" },
     ]);
     expect(runMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("пароль SSH уходит в env, аргументы — через sshpass", async () => {
+    fixture.write(
+      "projects",
+      PROJECTS.replace("ssh_key: ~/.ssh/key", "password_env: SSH_PWD"),
+    );
+    config = loadContext(fixture.configDir);
+    runMock.mockResolvedValue(OK);
+    const items = await checkSource(config, "site1", "vps");
+    expect(items.find((item) => item.label === "site1/vps: SSH")?.ok).toBe(true);
+    const [argv, options] = runMock.mock.calls[0];
+    expect(argv.slice(0, 3)).toEqual(["sshpass", "-e", "ssh"]);
+    expect(options?.env?.SSHPASS).toBe("значение-SSH_PWD");
   });
 
   it("проверка инструментов упала — пункт с ошибкой", async () => {

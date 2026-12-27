@@ -52,7 +52,13 @@ export interface SshSource {
   host: string;
   port: number;
   user: string;
-  ssh_key: string;
+  ssh_key?: string;
+  password_env?: string;
+}
+
+/** Вход по паролю, если задан `password_env`, иначе — по ключу. */
+export function sshUsesPassword(source: SshSource): boolean {
+  return Boolean(source.password_env);
 }
 
 export interface S3Source {
@@ -153,7 +159,8 @@ const sshSourceSchema = z
     host: z.string().min(1),
     port: z.number().int().min(1).max(65535).default(22),
     user: z.string().min(1),
-    ssh_key: z.string().min(1),
+    ssh_key: z.string().min(1).optional(),
+    password_env: z.string().min(1).optional(),
   })
   .strict();
 
@@ -403,12 +410,23 @@ export function validateProjectsDoc(
       push("", "только латиница, цифры, - и _");
     }
 
-    for (const sourceName of Object.keys(doc.sources)) {
+    for (const [sourceName, source] of Object.entries(doc.sources)) {
+      const sourceBase = `sources.${sourceName}`;
       if (!NAME_RE.test(sourceName)) {
-        push(
-          `sources.${sourceName}`,
-          "имя источника: только латиница, цифры, - и _",
-        );
+        push(sourceBase, "имя источника: только латиница, цифры, - и _");
+      }
+      if (source.type === "ssh") {
+        if (!source.ssh_key && !source.password_env) {
+          push(
+            `${sourceBase}.${source.password_env !== undefined ? "password_env" : "ssh_key"}`,
+            "укажите ssh_key или password_env",
+          );
+        } else if (source.ssh_key && source.password_env) {
+          push(
+            `${sourceBase}.password_env`,
+            "укажите что-то одно: ssh_key или password_env",
+          );
+        }
       }
     }
 

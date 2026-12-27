@@ -494,6 +494,42 @@ describe("секреты через API", () => {
     expect(body.removed).toContain("LOOSE");
     expect(body.removed).not.toContain("TARGET_KEY");
   });
+
+  it("пароль SSH источника считается используемым", async () => {
+    const app = setup();
+    const current = await json(await call(app, "GET", "/api/projects"));
+    const projects = Object.fromEntries(
+      current.projects.map(
+        (project: { name: string; sources: unknown; tasks: unknown[] }) => [
+          project.name,
+          { sources: project.sources, tasks: project.tasks },
+        ],
+      ),
+    ) as Record<
+      string,
+      { sources: Record<string, Record<string, unknown>>; tasks: unknown[] }
+    >;
+    const vps = projects.site1.sources.vps;
+    delete vps.ssh_key;
+    vps.password_env = "VPS_SSH_PWD";
+
+    const saved = await call(app, "PUT", "/api/projects", {
+      projects,
+      revision: current.revisions.projects,
+      secrets: { VPS_SSH_PWD: "пароль" },
+    });
+    expect(saved.status).toBe(200);
+
+    const body = await json(await call(app, "GET", "/api/secrets"));
+    const item = body.items.find(
+      (entry: { name: string }) => entry.name === "VPS_SSH_PWD",
+    );
+    expect(item).toMatchObject({ set: true });
+    expect(item.usedBy).toContain("источник site1/vps");
+
+    const busy = await call(app, "DELETE", "/api/secrets/VPS_SSH_PWD");
+    expect(busy.status).toBe(409);
+  });
 });
 
 describe("ключи SSH", () => {

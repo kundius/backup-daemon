@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { SecretsResponse } from "./api";
-import { secretIsSet, sourceS3SecretName, taskPasswordName } from "./secrets";
+import { secretIsSet, sourceS3SecretName, sourceSshPasswordName, taskPasswordName } from "./secrets";
 
 describe("имена переменных", () => {
   it("пароль базы из проекта и задачи", () => {
@@ -16,6 +16,11 @@ describe("имена переменных", () => {
   it("ключи S3-источника", () => {
     expect(sourceS3SecretName("site1", "s3", "key")).toBe("SITE1_S3_KEY");
     expect(sourceS3SecretName("site1", "s3", "secret")).toBe("SITE1_S3_SECRET");
+  });
+
+  it("пароль SSH-источника", () => {
+    expect(sourceSshPasswordName("site1", "vps")).toBe("SITE1_VPS_SSH_PWD");
+    expect(sourceSshPasswordName("", "vps")).toBe("VPS_SSH_PWD");
   });
 });
 

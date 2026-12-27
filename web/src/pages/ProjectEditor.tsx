@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { Issue, Project, Source } from "@shared/schemas";
 import { ApiError, api, type SaveResult } from "@/lib/api";
 import { useProjects, useSaveProjects, useSecrets } from "@/lib/queries";
-import { secretIsSet, sourceS3SecretName } from "@/lib/secrets";
+import { secretIsSet, sourceS3SecretName, sourceSshPasswordName } from "@/lib/secrets";
 
 type SourceDraft = { key: string; source: Source };
 
@@ -48,6 +48,18 @@ function isAutoEnvName(
     value === sourceS3SecretName(project, sourceName, kind) ||
     value === sourceS3SecretName("", sourceName, kind) ||
     fallbacks.includes(value)
+  );
+}
+
+/** Имя переменной выглядит автоматически созданным для SSH-пароля источника. */
+function isAutoSshPasswordName(
+  value: string,
+  project: string,
+  sourceName: string,
+): boolean {
+  return (
+    value === sourceSshPasswordName(project, sourceName) ||
+    value === sourceSshPasswordName("", sourceName)
   );
 }
 
@@ -103,7 +115,12 @@ function validateDraft(
     if (source.type === "ssh") {
       if (!source.host.trim()) push(`${base}.host`, "укажите хост");
       if (!source.user.trim()) push(`${base}.user`, "укажите пользователя");
-      if (!source.ssh_key.trim()) push(`${base}.ssh_key`, "укажите путь к ключу");
+      if (source.password_env !== undefined) {
+        if (!source.password_env.trim())
+          push(`${base}.password_env`, "укажите имя переменной");
+      } else if (!source.ssh_key?.trim()) {
+        push(`${base}.ssh_key`, "укажите путь к ключу или выберите вход по паролю");
+      }
       if (!source.port || source.port < 1 || source.port > 65535)
         push(`${base}.port`, "неверный порт");
     } else {
@@ -223,19 +240,34 @@ export function ProjectEditorPage() {
   const renameProject = (value: string) => {
     setSources(
       sources.map(({ key, source }) => {
-        if (source.type !== "s3") return { key, source };
-        return {
-          key,
-          source: {
-            ...source,
-            access_key_env: isAutoEnvName(source.access_key_env, draftName, key, "key")
-              ? sourceS3SecretName(value, key, "key")
-              : source.access_key_env,
-            secret_key_env: isAutoEnvName(source.secret_key_env, draftName, key, "secret")
-              ? sourceS3SecretName(value, key, "secret")
-              : source.secret_key_env,
-          },
-        };
+        if (source.type === "s3") {
+          return {
+            key,
+            source: {
+              ...source,
+              access_key_env: isAutoEnvName(source.access_key_env, draftName, key, "key")
+                ? sourceS3SecretName(value, key, "key")
+                : source.access_key_env,
+              secret_key_env: isAutoEnvName(source.secret_key_env, draftName, key, "secret")
+                ? sourceS3SecretName(value, key, "secret")
+                : source.secret_key_env,
+            },
+          };
+        }
+        if (
+          source.type === "ssh" &&
+          source.password_env &&
+          isAutoSshPasswordName(source.password_env, draftName, key)
+        ) {
+          return {
+            key,
+            source: {
+              ...source,
+              password_env: sourceSshPasswordName(value, key),
+            },
+          };
+        }
+        return { key, source };
       }),
     );
     setDraftName(value);
@@ -245,29 +277,44 @@ export function ProjectEditorPage() {
     setSources(
       sources.map((item, i) => {
         if (i !== index) return item;
-        if (item.source.type !== "s3") return { ...item, key: value };
-        return {
-          key: value,
-          source: {
-            ...item.source,
-            access_key_env: isAutoEnvName(
-              item.source.access_key_env,
-              draftName,
-              item.key,
-              "key",
-            )
-              ? sourceS3SecretName(draftName, value, "key")
-              : item.source.access_key_env,
-            secret_key_env: isAutoEnvName(
-              item.source.secret_key_env,
-              draftName,
-              item.key,
-              "secret",
-            )
-              ? sourceS3SecretName(draftName, value, "secret")
-              : item.source.secret_key_env,
-          },
-        };
+        if (item.source.type === "s3") {
+          return {
+            key: value,
+            source: {
+              ...item.source,
+              access_key_env: isAutoEnvName(
+                item.source.access_key_env,
+                draftName,
+                item.key,
+                "key",
+              )
+                ? sourceS3SecretName(draftName, value, "key")
+                : item.source.access_key_env,
+              secret_key_env: isAutoEnvName(
+                item.source.secret_key_env,
+                draftName,
+                item.key,
+                "secret",
+              )
+                ? sourceS3SecretName(draftName, value, "secret")
+                : item.source.secret_key_env,
+            },
+          };
+        }
+        if (
+          item.source.type === "ssh" &&
+          item.source.password_env &&
+          isAutoSshPasswordName(item.source.password_env, draftName, item.key)
+        ) {
+          return {
+            key: value,
+            source: {
+              ...item.source,
+              password_env: sourceSshPasswordName(draftName, value),
+            },
+          };
+        }
+        return { ...item, key: value };
       }),
     );
   };
@@ -277,7 +324,13 @@ export function ProjectEditorPage() {
     try {
       const changes: Record<string, string> = {};
       sources.forEach(({ source }, index) => {
-        if (source.type !== "s3") return;
+        if (source.type === "ssh") {
+          const password = secretValues[`${index}:ssh`]?.trim();
+          if (password && source.password_env) {
+            changes[source.password_env] = password;
+          }
+          return;
+        }
         const key = secretValues[`${index}:key`]?.trim();
         const secret = secretValues[`${index}:secret`]?.trim();
         if (key) changes[source.access_key_env] = key;
@@ -417,6 +470,8 @@ export function ProjectEditorPage() {
 
               {sources.map(({ key, source }, index) => {
                 const base = `sources.${index}`;
+                const passwordAuth =
+                  source.type === "ssh" && source.password_env !== undefined;
                 return (
                   <div
                     key={index}
@@ -497,19 +552,81 @@ export function ProjectEditorPage() {
                             placeholder="deploy"
                           />
                         </Field>
-                        <Field
-                          label="Ключ SSH"
-                          error={error(`${base}.ssh_key`)}
-                          className="sm:col-span-2"
-                        >
-                          <KeyField
-                            value={source.ssh_key}
-                            onChange={(value) =>
-                              updateSource(index, { ...source, ssh_key: value })
+                        <div className="flex items-center gap-1 sm:col-span-2">
+                          <Button
+                            size="sm"
+                            variant={passwordAuth ? "ghost" : "secondary"}
+                            onClick={() =>
+                              updateSource(index, {
+                                type: "ssh",
+                                host: source.host,
+                                port: source.port,
+                                user: source.user,
+                                ssh_key: "",
+                              })
                             }
-                            clientName={`${draftName || "project"}-${key || index}`}
-                          />
-                        </Field>
+                          >
+                            Ключ SSH
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant={passwordAuth ? "secondary" : "ghost"}
+                            onClick={() =>
+                              updateSource(index, {
+                                type: "ssh",
+                                host: source.host,
+                                port: source.port,
+                                user: source.user,
+                                password_env: sourceSshPasswordName(draftName, key),
+                              })
+                            }
+                          >
+                            Пароль
+                          </Button>
+                        </div>
+                        {source.password_env !== undefined ? (
+                          <Field
+                            label="Пароль SSH"
+                            error={error(`${base}.password_env`)}
+                            className="sm:col-span-2"
+                            hint={`${source.password_env} · ${
+                              secretIsSet(secretsQuery.data, source.password_env)
+                                ? "задан"
+                                : "не задан"
+                            }`}
+                          >
+                            <Input
+                              type="password"
+                              autoComplete="new-password"
+                              value={secretValues[`${index}:ssh`] ?? ""}
+                              onChange={(event) =>
+                                setSecretValues({
+                                  ...secretValues,
+                                  [`${index}:ssh`]: event.target.value,
+                                })
+                              }
+                              placeholder={
+                                secretIsSet(secretsQuery.data, source.password_env)
+                                  ? "•••••••• (задан, оставьте пустым)"
+                                  : "не задан"
+                              }
+                            />
+                          </Field>
+                        ) : (
+                          <Field
+                            label="Ключ SSH"
+                            error={error(`${base}.ssh_key`)}
+                            className="sm:col-span-2"
+                          >
+                            <KeyField
+                              value={source.ssh_key ?? ""}
+                              onChange={(value) =>
+                                updateSource(index, { ...source, ssh_key: value })
+                              }
+                              clientName={`${draftName || "project"}-${key || index}`}
+                            />
+                          </Field>
+                        )}
                       </div>
                     ) : (
                       <div className="mt-3 grid gap-3 sm:grid-cols-2">

@@ -146,6 +146,46 @@ describe("validateProjectsDoc", () => {
     });
   });
 
+  it("SSH-источник принимает пароль вместо ключа", () => {
+    const result = validateProjectsDoc(
+      doc([], {
+        vps: {
+          type: "ssh",
+          host: "h",
+          port: 22,
+          user: "u",
+          password_env: "SSH_PWD",
+        },
+      }),
+      settings(),
+    );
+    expect(result.issues).toEqual([]);
+    expect(result.value?.site1?.sources.vps).toMatchObject({
+      password_env: "SSH_PWD",
+    });
+    expect(result.value?.site1?.sources.vps).not.toHaveProperty("ssh_key");
+  });
+
+  it("SSH-источнику нужен ровно один способ входа", () => {
+    const none = validateProjectsDoc(
+      doc([], { vps: { type: "ssh", host: "h", user: "u" } }),
+      settings(),
+    );
+    expect(none.issues).toContainEqual({
+      path: "projects.site1.sources.vps.ssh_key",
+      message: "укажите ssh_key или password_env",
+    });
+
+    const both = validateProjectsDoc(
+      doc([], { vps: { ...ssh, password_env: "SSH_PWD" } }),
+      settings(),
+    );
+    expect(both.issues).toContainEqual({
+      path: "projects.site1.sources.vps.password_env",
+      message: "укажите что-то одно: ssh_key или password_env",
+    });
+  });
+
   it("имя проекта и источника — латиница, цифры, - и _", () => {
     const badProject = validateProjectsDoc(
       { projects: { "site 1": { sources: {}, tasks: [] } } },
